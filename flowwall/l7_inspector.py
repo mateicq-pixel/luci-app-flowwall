@@ -18,6 +18,8 @@ import hashlib
 import struct
 from typing import Dict, Iterator, List, Optional, Set, Tuple
 
+from .quic_parser import extract_quic_client_hello
+
 # GREASE values per RFC 8701 (ignored when computing JA3 / JA4 fingerprints)
 GREASE_VALUES: Set[int] = {
     0x0A0A, 0x1A1A, 0x2A2A, 0x3A3A, 0x4A4A, 0x5A5A, 0x6A6A, 0x7A7A,
@@ -202,10 +204,19 @@ def inspect_l7_payload(proto: str, payload: bytes) -> L7PacketMeta:
     if p == "tcp" and payload.startswith(b"SSH-2.0-"):
         return L7PacketMeta(l7_proto="SSH")
 
-    # 7. QUIC Long Header Initial packet (form bit=1, fixed bit=1, version 0x00000001 or v2 0x6b3343cf, >=1200B or Initial)
+    # 7. QUIC Long Header Initial packet (RFC 9001 v1 / RFC 9369 v2):
+    #    Decrypt Initial packet in pure Python to extract real TLS ClientHello (SNI, ALPN, JA3/JA4)!
     if p == "udp" and n >= 64 and (payload[0] & 0xC0) == 0xC0:
         ver = struct.unpack("!I", payload[1:5])[0]
         if ver in (0x00000001, 0x6B3343CF) or (ver & 0xFF000000) == 0xFF000000:
+            q_ch = extract_quic_client_hello(payload)
+            if q_ch:
+                q_meta = parse_tls_client_hello(q_ch)
+                if q_meta is not None:
+                    q_meta.l7_proto = "QUIC"
+                    if not q_meta.alpn:
+                        q_meta.alpn = "h3"
+                    return q_meta
             return L7PacketMeta(l7_proto="QUIC", alpn="h3")
 
     # 8. HTTP / gRPC / WebSocket on any port

@@ -20,9 +20,10 @@ import signal
 import sqlite3
 import subprocess
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
 from .behavior import BehavioralEngine, FlowKey
+from .device_fp import DeviceAnomalyTracker, classify_device, compute_work_fun_ratio
 from .enforcer import PolicyEnforcer, UnifiedFirewallCollector
 from .learner import AutoLearner
 from .sniffer import L7Sniffer
@@ -120,6 +121,7 @@ class FlowWallDaemon:
         self.learner = AutoLearner(self.config_dir, self.data_dir, self.sigdb)
         self.behavior = BehavioralEngine()
         self.enforcer = PolicyEnforcer(self.config_dir, dry_run=dry_run, data_dir=self.data_dir)
+        self.device_tracker = DeviceAnomalyTracker(data_dir=self.data_dir)
 
         self.db_path = os.path.join(self.data_dir, "flowwall.db")
         self.db = sqlite3.connect(self.db_path)
@@ -156,6 +158,7 @@ class FlowWallDaemon:
 
         self.started_at = int(time.time())
         self.layer_bytes: Dict[str, int] = collections.Counter()
+        self._rt_ring: Deque[Tuple[float, str, int]] = collections.deque(maxlen=4000)
         self.action_bytes: Dict[str, List[int]] = collections.defaultdict(lambda: [0, 0])
         self.app_action_bytes: Dict[str, Dict[str, List[int]]] = collections.defaultdict(
             lambda: collections.defaultdict(lambda: [0, 0])
@@ -188,6 +191,11 @@ class FlowWallDaemon:
         self._dev_specific_app: Dict[str, Tuple[str, str, float]] = {}
         # 每台设备最近用过的具体应用（app -> last_ts），用于共享域名的归属仲裁
         self._dev_app_recent: Dict[str, Dict[str, float]] = {}
+        # 实时专属服务端 IP（/32）学习与冲突驱逐：单应用独享 IP 自动晋升为纯非域名 ip_cidr 特征，
+        # 一旦同 IP 被 ≥2 个具体应用共用立即驱逐进入 _shared_ips，确保零 A→B 误判！
+        self._ip_apps: Dict[str, Set[str]] = collections.defaultdict(set)
+        self._shared_ips: Set[str] = set()
+        self._dedicated_ip: Dict[str, Tuple[str, str, float]] = {}
         self._running = True
 
     def reload_config(self) -> None:
@@ -556,6 +564,23 @@ class FlowWallDaemon:
                 strict_no_domain=strict_no_dom,
             )
 
+            # 实时专属服务端 IP (/32) 零域名匹配：如果该公网 IP 已被证实仅由单一具体应用独享
+            # （未进入 _shared_ips），在未命中高置信非域名层时直接按纯特征 ip_cidr 识别（且如果
+            # 此时存在明确的不同具体应用域名，先做冲突检测避免 A→B 误判）。
+            _is_pub_real = (
+                bool(real_dst)
+                and not real_dst.startswith(("10.", "192.168.", "127.", "198.18.", "198.19.", "fe80:", "::1"))
+            )
+            if _is_pub_real and layer in ("domain_opt", "unknown") and real_dst not in self._shared_ips:
+                _dip = self._dedicated_ip.get(real_dst)
+                if _dip is not None and now - _dip[2] <= 3600.0:
+                    if layer == "unknown" or _dip[0] == app:
+                        app, cat, layer = _dip[0], _dip[1], "ip_cidr"
+                    elif app not in AGGREGATE_CDN_APPS and app != _dip[0]:
+                        # 冲突！同 IP 出现了第二个不同具体应用，立刻驱逐进 _shared_ips
+                        self._shared_ips.add(real_dst)
+                        self._dedicated_ip.pop(real_dst, None)
+
             # 共享域名仲裁：同一域名被多个应用认领（如 fqnovel.com → 番茄小说 / 红果短剧）
             # 时，优先按“该设备最近用过的应用”归属，避免后加载的规则把另一应用全吃掉。
             if not strict_no_dom and nhost and (layer == "domain_opt" or app in AGGREGATE_CDN_APPS):
@@ -585,13 +610,12 @@ class FlowWallDaemon:
                     else:
                         app, cat, layer = _tied[0][0], _tied[0][1], "domain_opt"
 
-            # 具体域名优先（准确率第一）：只要 DNS/SNI 能给出**具体应用**（不是聚合桶，
-            # 也不是泛 CDN），它比 JA3 指纹 / IP 网段 / L7 协议等共享特征更可信，一律以域名
-            # 为准。典型场景：pc-store-huorong.lenovomm.cn 的 IP 被联想服务 /32 网段先命中，
-            # 但域名明确写着 huorong → 应归火绒安全。
-            # 例外：域名本身就是泛 CDN / 聚合桶（如 *.byteimg.com）时不覆盖，避免把
-            # 具体应用又退回「字节跳动」这类大桶。
-            if not strict_no_dom and nhost and layer != "domain_opt":
+            # 具体域名防误判细化：
+            # 1) 绝不覆盖高置信非域名层（port / payload_ac / payload_regex / http_ua），避免把
+            #    华为智慧生活(tcp/5683)、Cloudflare Tunnel(tcp/7844) 等专属端口倒退回 domain_opt！
+            # 2) 仅当当前命中大桶应用（AGGREGATE_CDN_APPS）或 ip_cidr/tls_ja3/l7_proto 与具体域名
+            #    明确冲突（指向不同的非大桶具体应用）时，才以域名纠偏；同应用一律保留非域名层！
+            if not strict_no_dom and nhost and layer in ("ip_cidr", "tls_ja3", "l7_proto"):
                 try:
                     _fc = self.sigdb.lookup_domain_all(nhost)
                 except Exception:
@@ -616,7 +640,16 @@ class FlowWallDaemon:
                     else:
                         _fbest = _ftied[0]
                     if _fbest and _fbest[0] and _fbest[0] != app:
-                        app, cat, layer = _fbest[0], _fbest[1], "domain_opt"
+                        _a1 = app.lower().replace("服务", "").strip()
+                        _a2 = _fbest[0].lower().replace("服务", "").strip()
+                        if _a1 == _a2:
+                            # 同一应用的不同写法（如 GitHub服务 vs github / Google vs Google服务），保留非域名层！
+                            pass
+                        else:
+                            app, cat, layer = _fbest[0], _fbest[1], "domain_opt"
+                            if _is_pub_real:
+                                self._shared_ips.add(real_dst)
+                                self._dedicated_ip.pop(real_dst, None)
 
             # 聚合桶（字节监控/阿里服务/华为云服务…）同上：域名能给出具体应用时以域名为主
             if app in AGGREGATE_CDN_APPS and layer != "domain_opt" and not strict_no_dom:
@@ -637,7 +670,7 @@ class FlowWallDaemon:
                 if jh and layer == "domain_opt":
                     self._ja3_votes[jh][app] += max(1, min(20, (du + dd) // 4096 + 1))
 
-            # 同设备具体应用记忆：域名不是通用 CDN 且识别到具体应用时记录
+            # 同设备具体应用记忆 + 实时专属服务端 IP (/32) 固着与冲突免疫
             low_host = (nhost or "").lower()
             is_generic_cdn = any(low_host.endswith(sfx) or ("." + sfx) in low_host for sfx in GENERIC_CDN_SUFFIXES)
             if app != "未识别" and not is_generic_cdn:
@@ -648,8 +681,22 @@ class FlowWallDaemon:
                     _cut = now - 3600.0
                     for _k in [_k for _k, _v in _dr.items() if _v < _cut]:
                         _dr.pop(_k, None)
+            # 对所有具体非大桶应用的公网 IP 记录归属（含抖音/红果等单应用独享视频节点）；
+            # 一旦同一 IP 出现 ≥2 个不同具体应用立即驱逐进 _shared_ips，确保零 A→B 误判！
+            if app != "未识别" and _is_pub_real and app not in AGGREGATE_CDN_APPS:
+                _aset = self._ip_apps[real_dst]
+                _aset.add(app)
+                if len(_aset) >= 2:
+                    self._shared_ips.add(real_dst)
+                    self._dedicated_ip.pop(real_dst, None)
+                elif real_dst not in self._shared_ips:
+                    self._dedicated_ip[real_dst] = (app, cat, now)
+                    if len(self._dedicated_ip) > 8192:
+                        _dcut = now - 3600.0
+                        for _dk in [k for k, v in self._dedicated_ip.items() if v[2] < _dcut]:
+                            self._dedicated_ip.pop(_dk, None)
             # 通用 CDN 兜底命中聚合桶时，用该设备最近的具体应用覆盖（如 汽水音乐 → *.cdnbuild.net）
-            elif is_generic_cdn and app in AGGREGATE_CDN_APPS and dd >= du:
+            if is_generic_cdn and app in AGGREGATE_CDN_APPS and dd >= du:
                 hit = self._dev_specific_app.get(src)
                 if hit and now - hit[2] <= 120.0:
                     app, cat, layer = hit[0], hit[1], "peer_cdn_cluster"
@@ -690,6 +737,7 @@ class FlowWallDaemon:
 
             # Accumulate telemetry & deduplicated wall-clock usage duration
             self.layer_bytes[layer] += du + dd
+            self._rt_ring.append((now, layer, du + dd))
             ab = self.action_bytes[action]
             ab[0] += du
             ab[1] += dd
@@ -944,10 +992,16 @@ class FlowWallDaemon:
             )
             for ae in apps_sorted:
                 ae["blocked"] = (ae["app"] in blocked_set) or (f"{cdev}|{ae['app']}" in blocked_set)
+            dtype, dicon, dvendor = classify_device(dent["name"], dent["mac"], apps_sorted)
+            wf = compute_work_fun_ratio(apps_sorted)
             terminals_out.append({
                 "ip": dent["ip"],
                 "name": dent["name"],
                 "mac": dent["mac"],
+                "device_type": dtype,
+                "device_icon": dicon,
+                "vendor": dvendor,
+                "work_fun": wf,
                 "up": dent["up"],
                 "down": dent["down"],
                 "total": dent["up"] + dent["down"],
@@ -955,20 +1009,54 @@ class FlowWallDaemon:
                 "apps": apps_sorted[:20],
             })
 
+        try:
+            self.device_tracker.observe_terminals(terminals_out, self.enforcer.sec_engine)
+        except Exception:
+            pass
         return windows_out, terminals_out
 
-    def build_recognition_windows(self, now: float) -> Dict[str, Dict[str, Any]]:
-        """Rolling-window recognition stats (1h/24h/7d/31d) from persisted hourly_flow.
+    def build_live_recognition(self, now: float, window_sec: float = 15.0) -> Dict[str, Any]:
+        """True real-time sliding window (default last 15s) for the `实时` tab."""
+        cutoff = now - window_sec
+        layers: Dict[str, int] = collections.Counter()
+        for ts, ly, b in reversed(self._rt_ring):
+            if ts < cutoff:
+                break
+            layers[ly] += b
+        tot = sum(layers.values())
+        unk = layers.get("unknown", 0)
+        rec = max(0, tot - unk)
+        nondom = sum(v for k, v in layers.items() if k in NON_DOMAIN_LAYERS)
+        if tot == 0:
+            # Fallback to cumulative if completely idle in last 15s
+            tot_all = sum(self.layer_bytes.values())
+            unk_all = self.layer_bytes.get("unknown", 0)
+            rec_all = max(0, tot_all - unk_all)
+            nd_all = sum(v for k, v in self.layer_bytes.items() if k in NON_DOMAIN_LAYERS)
+            return {
+                "total_bytes": 0,
+                "non_domain_pct": round(nd_all * 100.0 / tot_all, 2) if tot_all else 100.0,
+                "total_pct": round(rec_all * 100.0 / tot_all, 2) if tot_all else 100.0,
+                "layers": {},
+                "window_sec": int(window_sec),
+            }
+        return {
+            "total_bytes": tot,
+            "non_domain_pct": round(nondom * 100.0 / tot, 2),
+            "total_pct": round(rec * 100.0 / tot, 2),
+            "layers": dict(layers),
+            "window_sec": int(window_sec),
+        }
 
-        Unlike the in-memory counters, these survive daemon restarts and page reloads.
-        """
+    def build_recognition_windows(self, now: float) -> Dict[str, Dict[str, Any]]:
+        """Rolling-window recognition stats (live/1h/3h/24h/7d/31d) from persisted hourly_flow."""
         now_i = int(now)
         pend_rows: List[Tuple[int, str, int]] = []
         for (hb, _ap, _ct, _ac, ly, _dv), vals in self.pending_db.items():
             if ly:
                 pend_rows.append((int(hb), str(ly), int(vals[0] + vals[1])))
 
-        out: Dict[str, Dict[str, Any]] = {}
+        out: Dict[str, Dict[str, Any]] = {"live": self.build_live_recognition(now, 15.0)}
         for wkey, secs in (("1h", 3600), ("3h", 3 * 3600), ("24h", 86400), ("7d", 7 * 86400), ("31d", 31 * 86400)):
             cutoff = (now_i - secs) // 3600 * 3600
             layers: Dict[str, int] = collections.Counter()
@@ -1065,6 +1153,58 @@ class FlowWallDaemon:
             "recent_policy_hits": recent_hits,
         }
 
+    def publish_live(self, now: float) -> None:
+        """Ultra-fast (~300ms) live active-app + 15s real-time recognition snapshot for MS-level UI refresh."""
+        now_i = int(now)
+        terminals_meta, ip_to_canon = self._term_cache[1], self._term_cache[2]
+        app_devs: Dict[str, Set[str]] = collections.defaultdict(set)
+        for (raw_dev, ap), (seen_ts, _act, _rb) in list(self.dev_app_last_seen.items()):
+            if now_i - seen_ts <= 30:
+                cdev = ip_to_canon.get(raw_dev, raw_dev)
+                dname = (terminals_meta.get(cdev) or {}).get("name") or cdev
+                app_devs[ap].add(dname)
+        active_list: List[Dict[str, Any]] = []
+        for ap, seen_ts in sorted(self.app_last_seen.items(), key=lambda kv: -kv[1]):
+            if now_i - seen_ts > 20:
+                continue
+            lf = self.app_last_flow.get(ap)
+            last_flow = None
+            if lf:
+                lf_ts, lf_src, lf_dst, lf_proto, lf_sp, lf_dp = lf
+                cdev = ip_to_canon.get(lf_src, lf_src)
+                tmeta = terminals_meta.get(cdev) or {}
+                last_flow = {
+                    "ts": int(lf_ts),
+                    "user": str(tmeta.get("name") or cdev),
+                    "mac": str(tmeta.get("mac") or ""),
+                    "src": lf_src,
+                    "dst": lf_dst,
+                    "proto": lf_proto,
+                    "sport": int(lf_sp),
+                    "dport": int(lf_dp),
+                }
+            active_list.append({
+                "app": ap,
+                "active_now": True,
+                "devices": sorted(app_devs.get(ap) or [])[:6],
+                "last_flow": last_flow,
+            })
+            if len(active_list) >= 16:
+                break
+        doc = {
+            "t": now_i,
+            "active_apps": active_list,
+            "live_recog": self.build_live_recognition(now, 15.0),
+        }
+        out_p = os.path.join(self.runtime_dir, "live.json")
+        tmp_p = out_p + ".tmp"
+        try:
+            with open(tmp_p, "w", encoding="utf-8") as f:
+                json.dump(doc, f, ensure_ascii=False)
+            os.replace(tmp_p, out_p)
+        except Exception:
+            pass
+
     def publish(self, now: float) -> Dict[str, Any]:
         self.reload_config()
         self.sigdb.reload(force=False)
@@ -1139,6 +1279,7 @@ class FlowWallDaemon:
                 self.publish(now)
                 last_pub = now
 
-            time.sleep(max(0.2, float(self.cfg.get("poll_interval_sec", 3))))
+            self.publish_live(now)
+            time.sleep(max(0.15, float(self.cfg.get("poll_interval_sec", 0.35))))
 
         self.flush_db(time.time())
