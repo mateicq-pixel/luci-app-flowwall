@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+dist/
+luci-app-flowwall/root/etc/flowwall/signatures/private_imported.json
+luci-app-flowwall/root/etc/flowwall/signatures/auto_learned.json
