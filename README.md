@@ -42,9 +42,10 @@
 
 ## 安装与使用指南
 
-### 1. 环境要求
-- OpenWrt 23.05+ / 24.10+ / Kwrt（`nftables` / `fw4` 架构，推荐 x86_64 或高性能 ARM64 路由器）
-- 依赖包：`python3-light`、`python3-sqlite3`、`curl`、`nftables`、`luci-base`
+### 1. 环境要求与硬件建议
+- OpenWrt 23.05+ / 24.10+ / Kwrt（`nftables` / `fw4` 架构）
+- **硬件建议**：推荐 x86_64 软路由或高性能 ARM64（内存 ≥ 512MB，建议 ≥ 1GB）；`v2.2.0+` 内置**自动硬件性能档位**（低配路由自动切换轻量节能档 + 零 Python 启动 `live` 接口），同时**全自动适配亮色与暗黑 LuCI 主题**（Argon Dark / Kucat Dark / OpenWrt 24.10 Dark / Vantage）。
+- 依赖包：`python3-light`、`python3-sqlite3`、`curl`、`nftables`、`luci-base`（无需 `python3-ctypes`）
 
 ### 2. 一键安装
 从 [Releases](../../releases) 或 `dist/` 下载最新安装包 `luci-app-flowwall_2.0.0-2_all.ipk`，上传至路由器 `/tmp/` 后执行：
