@@ -516,8 +516,8 @@ class AutoLearner:
 
     def sync_user_oaf_assets(
         self,
-        cfg_paths: Tuple[str, ...] = ("/etc/local-sec/deduped-20261227.cfg", "/etc/fwxd/custom_feature.cfg"),
-        src_icon_dir: str = "/www/luci-static/resources/oaf/app_icons",
+        cfg_paths: Tuple[str, ...] = ("/etc/local-sec/deduped-20261227.cfg",),
+        src_icon_dir: str = "",
         dst_icon_dir: str = "/www/luci-static/resources/flowwall/app_icons",
     ) -> Dict[str, Any]:
         """Import user's curated `.cfg` features & app icons into FlowWall's standalone storage."""

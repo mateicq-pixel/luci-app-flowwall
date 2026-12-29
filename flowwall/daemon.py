@@ -22,6 +22,7 @@ import subprocess
 import time
 from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
+from . import voter
 from .behavior import BehavioralEngine, FlowKey
 from .device_fp import DeviceAnomalyTracker, classify_device, compute_work_fun_ratio
 from .enforcer import PolicyEnforcer, UnifiedFirewallCollector
@@ -47,6 +48,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "lan_prefix_v4": "auto",
     "router_ip_v4": "auto",
     "wan_iface": "auto",
+    "perf_profile": "auto",  # auto | high | balanced | lite
     "poll_interval_sec": 0.4,
     "publish_interval_sec": 1,
     "db_flush_interval_sec": 60,
@@ -79,10 +81,12 @@ NON_DOMAIN_LAYERS = {
 }
 
 
-# 通用 CDN 域名：所有字节系 App（抖音/汽水音乐/豆包）共用，按域名只能归到「字节监控」这类聚合名
+# 通用 CDN 域名：所有字节系 App（抖音/红果短剧/汽水音乐/番茄小说/豆包）共用，
+# 绝不将此类共享边缘 CDN 的 IP 固着到单个应用，防止 A→B 跨应用串台！
 GENERIC_CDN_SUFFIXES = (
     "cdnbuild.net", "cdnhwc2.com", "dsa.cdnbuild.net", "pstatp.com", "byteimg.com",
-    "bytedns1.com", "bytecdntp.com", "douyinvod.com", "douyinstatic.com", "snssdk.com",
+    "bytedns1.com", "bytecdntp.com", "douyinvod.com", "douyinstatic.com", "douyinpic.com",
+    "snssdk.com", "fqnovel.com", "fqnovelpic.com",
 )
 # 这些是「聚合桶」应用，命中它们说明是通用 CDN / 云基础设施兜底，可以被同设备的具体应用或具体域名覆盖
 AGGREGATE_CDN_APPS = {
@@ -116,6 +120,7 @@ class FlowWallDaemon:
         self._cfg_mtime = 0.0
         self.cfg: Dict[str, Any] = dict(DEFAULT_CONFIG)
         self._detected_router_ip, self._detected_lan_net, self._detected_wan = self._detect_router_network()
+        self._hw_arch, self._hw_mem_mb = self._detect_hardware()
         self.reload_config()
 
         self.sigdb = SignatureDatabase(self.config_dir)
@@ -197,7 +202,61 @@ class FlowWallDaemon:
         self._ip_apps: Dict[str, Set[str]] = collections.defaultdict(set)
         self._shared_ips: Set[str] = set()
         self._dedicated_ip: Dict[str, Tuple[str, str, float]] = {}
+        # Track top unidentified flows for 1-click attribution in UI: (dst_ip, dport, proto) -> dict
+        self._unknown_flows: Dict[Tuple[str, int, str], Dict[str, Any]] = {}
+        self._dev_overrides_path = os.path.join(self.config_dir, "device_overrides.json")
+        self._dev_overrides_mtime = 0.0
+        self._dev_overrides: Dict[str, Dict[str, Any]] = {}
         self._running = True
+
+    @staticmethod
+    def _detect_hardware() -> Tuple[str, int]:
+        """Detect CPU arch and total RAM (MB) to auto-select optimal performance profile."""
+        arch = "unknown"
+        mem_mb = 512
+        try:
+            arch = os.uname().machine
+        except Exception:
+            pass
+        try:
+            with open("/proc/meminfo", "r", encoding="utf-8", errors="ignore") as f:
+                for ln in f:
+                    if ln.startswith("MemTotal:"):
+                        mem_mb = max(64, int(ln.split()[1]) // 1024)
+                        break
+        except Exception:
+            pass
+        return arch, mem_mb
+
+    def effective_perf(self) -> Dict[str, Any]:
+        """Resolve effective performance profile (high / balanced / lite)."""
+        req = str(self.cfg.get("perf_profile") or "auto").lower()
+        if req not in ("high", "balanced", "lite"):
+            if self._hw_arch in ("x86_64", "amd64") or self._hw_mem_mb >= 900:
+                req = "high"
+            elif self._hw_mem_mb >= 450:
+                req = "balanced"
+            else:
+                req = "lite"
+        if req == "lite":
+            return {"profile": "lite", "poll_sec": 2.5, "ui_live_ms": 3000, "l7_sniff": False, "arch": self._hw_arch, "mem_mb": self._hw_mem_mb}
+        if req == "balanced":
+            return {"profile": "balanced", "poll_sec": 1.0, "ui_live_ms": 1200, "l7_sniff": True, "arch": self._hw_arch, "mem_mb": self._hw_mem_mb}
+        return {"profile": "high", "poll_sec": float(self.cfg.get("poll_interval_sec") or 0.4), "ui_live_ms": 350, "l7_sniff": bool(self.cfg.get("l7_sniff", True)), "arch": self._hw_arch, "mem_mb": self._hw_mem_mb}
+
+    def load_device_overrides(self) -> Dict[str, Dict[str, Any]]:
+        if not os.path.exists(self._dev_overrides_path):
+            return {}
+        try:
+            mt = os.path.getmtime(self._dev_overrides_path)
+            if mt != self._dev_overrides_mtime:
+                d = json.load(open(self._dev_overrides_path, "r", encoding="utf-8"))
+                if isinstance(d, dict):
+                    self._dev_overrides = d
+                self._dev_overrides_mtime = mt
+        except Exception:
+            pass
+        return self._dev_overrides
 
     def reload_config(self) -> None:
         if not os.path.exists(self.cfg_path):
@@ -603,7 +662,14 @@ class FlowWallDaemon:
                     nhost = ah
 
             meta_obj = (self._l7_cache.get(key) or (None, 0))[0]
-            app, cat, layer = self.sigdb.identify(
+            # L7 SNI 回填：当 DNS 未命中但 TLS ClientHello / QUIC Initial 已解出真实 SNI 时补齐 nhost
+            if not nhost and (not strict_no_dom) and meta_obj is not None:
+                _sni = (getattr(meta_obj, "sni_hint", "") or "").strip().lower().rstrip(".")
+                if _sni and "." in _sni and not re.fullmatch(r"[0-9.]+", _sni) and ":" not in _sni:
+                    nhost = _sni
+            # 单次多引擎加权投票识别（消除双遍扫描开销 + 杜绝大桶覆盖专属端口/子应用）
+            app, cat, layer = voter.identify_voted(
+                self.sigdb,
                 proto=proto,
                 sport=sport,
                 dport=dport,
@@ -655,9 +721,19 @@ class FlowWallDaemon:
                         if _best is not None and now - _best_ts <= 900.0:
                             app, cat, layer = _best[0], _best[1], "domain_opt"
                         else:
-                            # 设备没有上下文时，取后缀更精确（depth 大）的那个
-                            _tied.sort(key=lambda c: -c[3])
-                            app, cat, layer = _tied[0][0], _tied[0][1], "domain_opt"
+                            # 字节系 fqnovel 共享域行为仲裁：持续大包视频流 -> 红果短剧，小包文本 -> 番茄小说
+                            _tied_names = {c[0] for c in _tied}
+                            if "红果短剧" in _tied_names and "番茄小说" in _tied_names:
+                                if feats.get("td", 0.0) >= 524288 and feats.get("dr_bps", 0.0) >= 60000 and feats.get("avg_pkt_d", 0.0) >= 850:
+                                    _pick = next(c for c in _tied if c[0] == "红果短剧")
+                                    app, cat, layer = _pick[0], _pick[1], "domain_opt"
+                                else:
+                                    _pick = next(c for c in _tied if c[0] == "番茄小说")
+                                    app, cat, layer = _pick[0], _pick[1], "domain_opt"
+                            else:
+                                # 设备没有上下文时，取后缀更精确（depth 大）的那个
+                                _tied.sort(key=lambda c: -c[3])
+                                app, cat, layer = _tied[0][0], _tied[0][1], "domain_opt"
                     else:
                         app, cat, layer = _tied[0][0], _tied[0][1], "domain_opt"
 
@@ -732,9 +808,9 @@ class FlowWallDaemon:
                     _cut = now - 3600.0
                     for _k in [_k for _k, _v in _dr.items() if _v < _cut]:
                         _dr.pop(_k, None)
-            # 对所有具体非大桶应用的公网 IP 记录归属（含抖音/红果等单应用独享视频节点）；
-            # 一旦同一 IP 出现 ≥2 个不同具体应用立即驱逐进 _shared_ips，确保零 A→B 误判！
-            if app != "未识别" and _is_pub_real and app not in AGGREGATE_CDN_APPS:
+            # 仅对非共享通用 CDN 的具体非大桶应用公网 IP 记录专属归属；
+            # 共享字节 CDN（douyinvod / fqnovel / byteimg 等）绝不按 IP 固着，彻底根治 红果↔番茄、汽水↔抖音 串台！
+            if app != "未识别" and _is_pub_real and (not is_generic_cdn) and app not in AGGREGATE_CDN_APPS:
                 _aset = self._ip_apps[real_dst]
                 _aset.add(app)
                 if len(_aset) >= 2:
@@ -756,6 +832,23 @@ class FlowWallDaemon:
                 inferred = self.behavior.peers.infer_unidentified((src, real_dst, sport, dport, proto), feats, self.cfg)
                 if inferred is not None:
                     app, cat, layer = inferred
+                else:
+                    uk = (real_dst, dport, proto.upper())
+                    ue = self._unknown_flows.get(uk)
+                    ua_s = getattr(meta_obj, "user_agent", "") if meta_obj else ""
+                    sni_s = getattr(meta_obj, "sni_hint", "") if meta_obj else ""
+                    if ue is None:
+                        ue = {"dst": real_dst, "dport": dport, "proto": proto.upper(), "bytes": 0, "src": src, "host": nhost or sni_s, "ua": ua_s, "ts": int(now)}
+                        self._unknown_flows[uk] = ue
+                    ue["bytes"] += du + dd
+                    ue["ts"] = int(now)
+                    if nhost and not ue["host"]:
+                        ue["host"] = nhost
+                    if ua_s and not ue["ua"]:
+                        ue["ua"] = ua_s
+                    if len(self._unknown_flows) > 200:
+                        for ok in sorted(self._unknown_flows, key=lambda x: self._unknown_flows[x]["bytes"])[:50]:
+                            self._unknown_flows.pop(ok, None)
 
             self.behavior.peers.observe(src, real_dst, dport, app, cat, nl7, now)
             action = self.behavior.classify_action(
@@ -1044,14 +1137,23 @@ class FlowWallDaemon:
             for ae in apps_sorted:
                 ae["blocked"] = (ae["app"] in blocked_set) or (f"{cdev}|{ae['app']}" in blocked_set)
             dtype, dicon, dvendor = classify_device(dent["name"], dent["mac"], apps_sorted)
+            ov_map = self.load_device_overrides()
+            ov = ov_map.get(dent["mac"].lower()) or ov_map.get(dent["ip"]) or {}
+            disp_name = str(ov.get("alias") or "").strip() or dent["name"]
+            if ov.get("device_type"):
+                from .device_fp import DEVICE_TYPE_ICONS
+                dtype = str(ov["device_type"])
+                dicon = DEVICE_TYPE_ICONS.get(dtype, dicon)
+            limit_mbps = float(ov.get("limit_mbps") or 0)
             wf = compute_work_fun_ratio(apps_sorted)
             terminals_out.append({
                 "ip": dent["ip"],
-                "name": dent["name"],
+                "name": disp_name,
                 "mac": dent["mac"],
                 "device_type": dtype,
                 "device_icon": dicon,
                 "vendor": dvendor,
+                "limit_mbps": limit_mbps,
                 "work_fun": wf,
                 "up": dent["up"],
                 "down": dent["down"],
@@ -1173,14 +1275,18 @@ class FlowWallDaemon:
 
         windows_out, terminals_out = self.build_analytics_windows(now)
 
+        unk_top = sorted(self._unknown_flows.values(), key=lambda x: -x["bytes"])[:15]
+
         return {
-            "version": "2.0.0",
+            "version": "2.2.0",
             "t": int(now),
             "since": self.started_at,
             "zero_oaf": True,
             "config": self.cfg,
+            "perf": self.effective_perf(),
             "signatures": self.sigdb.summary(),
             "auto_learn": self.learner.load_state(),
+            "unknown_top": unk_top,
             "recognition_windows": self.build_recognition_windows(now),
             "recognition": {
                 "total_bytes": tot_b,
@@ -1275,7 +1381,8 @@ class FlowWallDaemon:
         signal.signal(signal.SIGTERM, _stop)
         signal.signal(signal.SIGINT, _stop)
 
-        if self.cfg.get("l7_sniff", True) and self._sniffer is None:
+        perf_init = self.effective_perf()
+        if perf_init.get("l7_sniff", True) and self._sniffer is None:
             try:
                 self._sniffer = L7Sniffer(
                     iface=str(self.cfg.get("l7_sniff_iface") or "br-lan"),
@@ -1331,6 +1438,6 @@ class FlowWallDaemon:
                 last_pub = now
 
             self.publish_live(now)
-            time.sleep(max(0.15, float(self.cfg.get("poll_interval_sec", 0.35))))
+            time.sleep(max(0.15, float(self.effective_perf().get("poll_sec", 0.4))))
 
         self.flush_db(time.time())

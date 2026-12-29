@@ -351,17 +351,52 @@ class ReversedDomainTrie:
                 hlen = len(raw_h)
                 for end_off, app_id, prio, plen in hits:
                     start_off = end_off - plen
-                    left_ok = (start_off == 0) or (raw_h[start_off - 1] in (46, 45))   # '.' or '-'
-                    right_ok = (end_off == hlen) or (raw_h[end_off] in (46, 45))        # '.' or '-'
-                    # Short keywords (4-5 chars) require exact label boundary on both sides;
-                    # longer brand keywords (>=6 chars, e.g. 'qznovel') allow label-start prefix match.
-                    if left_ok and (right_ok or plen >= 6):
+                    # Whole-label match ('.' or start/end) prevents substring hijacks like
+                    # 'api-douyin.otherbrand.com' or 'taobaoplus.com'.
+                    left_ok = (start_off == 0) or (raw_h[start_off - 1] == 46)
+                    right_ok = (end_off == hlen) or (raw_h[end_off] == 46)
+                    if left_ok and right_ok:
                         cand = (app_id, prio, plen)
                         if best_kw is None or (cand[1], cand[2]) > (best_kw[1], best_kw[2]):
                             best_kw = cand
                 if best_kw:
                     return best_kw[0]
+        # CNAME-chain mid-hostname window fallback (e.g. p3-luna.douyinpic.com.queniuuf.com)
+        # Uses suffix trie ONLY (never loose keywords) so unrelated brands cannot hijack.
+        win = self._lookup_window(h)
+        if win:
+            return win
         return None
+
+    def _lookup_window(self, h: str) -> Optional[str]:
+        """Match a registered domain suffix appearing mid-hostname in a CNAME chain."""
+        labels = h.split(".")
+        n = len(labels)
+        if n < 3:
+            return None
+        best: Optional[Tuple[str, int, int]] = None
+        for i in range(0, n - 1):
+            for j in range(i + 1, n - 1):
+                node = self._root
+                depth = 0
+                matched = None
+                m_depth = -1
+                for label in reversed(labels[i : j + 1]):
+                    nxt = node.get(label)
+                    if nxt is None:
+                        break
+                    node = nxt
+                    depth += 1
+                    cur = node.get("__app__")
+                    if cur is not None and depth >= 2:
+                        if matched is None or cur[1] > matched[1] or (cur[1] == matched[1] and depth > m_depth):
+                            matched = cur
+                            m_depth = depth
+                if matched is not None:
+                    cand = (matched[0], matched[1], m_depth)
+                    if best is None or (cand[1], cand[2]) > (best[1], best[2]):
+                        best = cand
+        return best[0] if best else None
 
 
 def parse_hex_or_ascii(pattern_type: str, value: str) -> bytes:

@@ -154,6 +154,38 @@ class PolicyEnforcer:
                 f'log prefix "FW_SCAN: " counter drop comment "FlowWall Native Anti-Scan"'
             )
 
+        # Per-device bandwidth rate limits from device_overrides.json (limit_mbps -> kbytes/second)
+        dev_limit_rules: List[str] = []
+        ov_path = os.path.join(self.config_dir, "device_overrides.json")
+        if os.path.exists(ov_path):
+            try:
+                ov_doc = json.load(open(ov_path, "r", encoding="utf-8"))
+                if isinstance(ov_doc, dict):
+                    for dk, rec in ov_doc.items():
+                        if not isinstance(rec, dict):
+                            continue
+                        mbps = float(rec.get("limit_mbps") or 0)
+                        ip_v = str(rec.get("ip") or dk).strip()
+                        if mbps <= 0:
+                            continue
+                        try:
+                            a_obj = ipaddress.ip_address(ip_v)
+                        except ValueError:
+                            continue
+                        if a_obj.version != 4:
+                            continue
+                        # Convert Mbps -> kbytes/second (1 Mbps = 125 KB/s)
+                        kbps = max(64, int(round(mbps * 125.0)))
+                        burst_kb = max(128, kbps)
+                        dev_limit_rules.append(
+                            f'        ip daddr {ip_v} limit rate over {kbps} kbytes/second burst {burst_kb} kbytes counter drop comment "FlowWall Limit Down {ip_v}"'
+                        )
+                        dev_limit_rules.append(
+                            f'        ip saddr {ip_v} limit rate over {kbps} kbytes/second burst {burst_kb} kbytes counter drop comment "FlowWall Limit Up {ip_v}"'
+                        )
+            except Exception:
+                pass
+
         lines = [
             f"table inet {NFT_TABLE_NAME}",
             f"delete table inet {NFT_TABLE_NAME}",
@@ -234,6 +266,7 @@ class PolicyEnforcer:
             '        ip6 daddr @blacklist_v6 counter drop comment "FlowWall Ban Forward Dst v6"',
             '        ip saddr @autoban_v4 counter drop comment "FlowWall Auto-Ban Fwd v4"' if native_on else "",
             '        ip saddr @threat_v4 counter drop comment "FlowWall Threat-Intel Fwd v4"' if threat_on else "",
+            *dev_limit_rules,
             "    }",
             "}",
         ]

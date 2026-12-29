@@ -252,6 +252,22 @@ class NativeSecurityEngine:
         except Exception:
             pass
 
+    def remove_auto_ban(self, ip_str: str, dry_run: bool = False) -> Tuple[bool, str]:
+        ip_s = ip_str.strip()
+        bans = self.load_auto_bans()
+        if ip_s not in bans:
+            return False, f"自动封禁列表中未找到 {ip_s}"
+        bans.pop(ip_s, None)
+        self._save_auto_bans(bans)
+        if not dry_run:
+            try:
+                addr = ipaddress.ip_address(ip_s)
+                set_name = "autoban_v4" if addr.version == 4 else "autoban_v6"
+                subprocess.run(["nft", "delete", "element", "inet", "flowwall", set_name, f"{{ {ip_s} }}"], capture_output=True, timeout=3)
+            except Exception:
+                pass
+        return True, f"已从自动封禁中解封 {ip_s}"
+
     def add_auto_ban(self, ip_str: str, reason: str, port: str = "-", extra_protected: Sequence[str] = (), dry_run: bool = False) -> bool:
         if is_safe_internal_ip(ip_str, extra_protected):
             return False
