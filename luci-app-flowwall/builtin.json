@@ -1,0 +1,370 @@
+{
+  "categories": {
+    "im": "即时通讯",
+    "ai": "AI与大模型",
+    "video": "视频与短剧",
+    "p2p": "P2P与下载",
+    "game": "游戏与平台",
+    "office": "办公与协作",
+    "shop": "电商与生活",
+    "cloud": "云服务与基础设施",
+    "nas": "自建与内网服务",
+    "sec": "安全与隧道"
+  },
+  "apps": [
+    {
+      "id": "bittorrent",
+      "name": "BitTorrent / Motrix",
+      "category": "p2p",
+      "priority": 160,
+      "signatures": [
+        {"type": "payload_mixed", "value": "|13|BitTorrent protocol"},
+        {"type": "payload_ascii", "value": "d1:ad2:id20:"},
+        {"type": "payload_ascii", "value": "d1:rd2:id20:"},
+        {"type": "payload_ascii", "value": "BitTorrent"},
+        {"type": "user_agent", "value": "Motrix/"},
+        {"type": "user_agent", "value": "aria2/"},
+        {"type": "user_agent", "value": "qBittorrent/"},
+        {"type": "l7_proto", "value": "bittorrent"},
+        {"type": "l7_proto", "value": "dht"},
+        {"type": "l7_proto", "value": "utp"},
+        {"type": "port", "value": "udp/6881-6889"},
+        {"type": "port", "value": "tcp/6881-6889"},
+        {"type": "port", "value": "udp/51413"},
+        {"type": "port", "value": "tcp/51413"}
+      ]
+    },
+    {
+      "id": "telegram",
+      "name": "Telegram",
+      "category": "im",
+      "priority": 155,
+      "signatures": [
+        {"type": "l7_proto", "value": "telegram"},
+        {"type": "cidr", "value": "91.108.4.0/22"},
+        {"type": "cidr", "value": "91.108.8.0/22"},
+        {"type": "cidr", "value": "91.108.12.0/22"},
+        {"type": "cidr", "value": "91.108.16.0/22"},
+        {"type": "cidr", "value": "91.108.56.0/22"},
+        {"type": "cidr", "value": "149.154.160.0/20"},
+        {"type": "cidr", "value": "95.161.64.0/20"},
+        {"type": "cidr", "value": "2001:b28:f23d::/48"},
+        {"type": "cidr", "value": "2001:b28:f23f::/48"},
+        {"type": "cidr", "value": "2001:67c:4e8::/48"},
+        {"type": "domain", "value": "telegram.org"},
+        {"type": "domain", "value": "t.me"}
+      ]
+    },
+    {
+      "id": "wechat",
+      "name": "微信",
+      "category": "im",
+      "priority": 150,
+      "signatures": [
+        {"type": "l7_proto", "value": "wechat"},
+        {"type": "l7_proto", "value": "weixin"},
+        {"type": "user_agent", "value": "MicroMessenger"},
+        {"type": "payload_ascii", "value": "mmtls"},
+        {"type": "domain", "value": "weixin.qq.com"},
+        {"type": "domain", "value": "wechat.com"},
+        {"type": "domain", "value": "qpic.cn"}
+      ]
+    },
+    {
+      "id": "qq",
+      "name": "QQ",
+      "category": "im",
+      "priority": 145,
+      "signatures": [
+        {"type": "l7_proto", "value": "qq"},
+        {"type": "l7_proto", "value": "tencent"},
+        {"type": "user_agent", "value": "QQ/"},
+        {"type": "port", "value": "udp/8000"},
+        {"type": "domain", "value": "qq.com"},
+        {"type": "domain", "value": "gtimg.cn"}
+      ]
+    },
+    {
+      "id": "feishu",
+      "name": "飞书",
+      "category": "office",
+      "priority": 150,
+      "signatures": [
+        {"type": "user_agent", "value": "Lark/"},
+        {"type": "user_agent", "value": "Feishu/"},
+        {"type": "domain", "value": "feishu.cn"},
+        {"type": "domain", "value": "feishucdn.com"},
+        {"type": "domain", "value": "larkoffice.com"},
+        {"type": "domain", "value": "larksuite.com"}
+      ]
+    },
+    {
+      "id": "webrtc_call",
+      "name": "实时音视频通话 (RTC)",
+      "category": "im",
+      "priority": 140,
+      "signatures": [
+        {"type": "l7_proto", "value": "stun"},
+        {"type": "l7_proto", "value": "rtp"},
+        {"type": "l7_proto", "value": "webrtc"},
+        {"type": "alpn", "value": "webrtc"},
+        {
+          "type": "flow_profile",
+          "proto": "udp",
+          "exclude_ports": [53, 123, 443, 6881, 51413, 7204],
+          "min_dur": 6,
+          "min_sym": 0.38,
+          "max_avg_pkt": 420,
+          "min_active": 0.65,
+          "max_burst": 2.8,
+          "min_rate_bps": 2500
+        }
+      ]
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini",
+      "category": "ai",
+      "priority": 155,
+      "signatures": [
+        {"type": "payload_ascii", "value": "generativelanguage.googleapis"},
+        {"type": "domain", "value": "gemini.google.com"},
+        {"type": "domain", "value": "generativelanguage.googleapis.com"},
+        {"type": "domain", "value": "aistudio.google.com"}
+      ]
+    },
+    {
+      "id": "chatgpt",
+      "name": "ChatGPT",
+      "category": "ai",
+      "priority": 155,
+      "signatures": [
+        {"type": "l7_proto", "value": "openai"},
+        {"type": "user_agent", "value": "ChatGPT/"},
+        {"type": "cidr", "value": "23.98.142.176/28"},
+        {"type": "cidr", "value": "40.84.180.224/28"},
+        {"type": "domain", "value": "chatgpt.com"},
+        {"type": "domain", "value": "openai.com"},
+        {"type": "domain", "value": "oaistatic.com"}
+      ]
+    },
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "category": "ai",
+      "priority": 155,
+      "signatures": [
+        {"type": "domain", "value": "deepseek.com"}
+      ]
+    },
+    {
+      "id": "claude",
+      "name": "Claude",
+      "category": "ai",
+      "priority": 155,
+      "signatures": [
+        {"type": "cidr", "value": "160.79.104.0/23"},
+        {"type": "domain", "value": "claude.ai"},
+        {"type": "domain", "value": "anthropic.com"}
+      ]
+    },
+    {
+      "id": "douyin",
+      "name": "抖音",
+      "category": "video",
+      "priority": 150,
+      "signatures": [
+        {"type": "l7_proto", "value": "tiktok"},
+        {"type": "l7_proto", "value": "douyin"},
+        {"type": "user_agent", "value": "aweme"},
+        {"type": "domain", "value": "douyin.com"},
+        {"type": "domain", "value": "douyinvod.com"},
+        {"type": "domain", "value": "douyinpic.com"},
+        {"type": "domain", "value": "amemv.com"}
+      ]
+    },
+    {
+      "id": "hongguo",
+      "name": "红果短剧",
+      "category": "video",
+      "priority": 152,
+      "signatures": [
+        {"type": "payload_ascii", "value": "qznovelvod"},
+        {"type": "domain", "value": "hongguoduanju.com"},
+        {"type": "domain", "value": "qznovelvod.com"}
+      ]
+    },
+    {
+      "id": "bilibili",
+      "name": "哔哩哔哩",
+      "category": "video",
+      "priority": 150,
+      "signatures": [
+        {"type": "user_agent", "value": "BiliDroid"},
+        {"type": "domain", "value": "bilibili.com"},
+        {"type": "domain", "value": "bilivideo.com"},
+        {"type": "domain", "value": "hdslb.com"}
+      ]
+    },
+    {
+      "id": "youtube",
+      "name": "YouTube",
+      "category": "video",
+      "priority": 150,
+      "signatures": [
+        {"type": "l7_proto", "value": "youtube"},
+        {"type": "domain", "value": "youtube.com"},
+        {"type": "domain", "value": "googlevideo.com"},
+        {"type": "domain", "value": "ytimg.com"}
+      ]
+    },
+    {
+      "id": "google",
+      "name": "Google",
+      "category": "cloud",
+      "priority": 115,
+      "signatures": [
+        {"type": "l7_proto", "value": "google"},
+        {"type": "l7_proto", "value": "googleservices"},
+        {"type": "l7_proto", "value": "playstore"},
+        {"type": "cidr", "value": "142.250.0.0/15"},
+        {"type": "cidr", "value": "172.217.0.0/16"},
+        {"type": "cidr", "value": "216.58.192.0/19"},
+        {"type": "cidr", "value": "74.125.0.0/16"},
+        {"type": "cidr", "value": "8.8.8.0/24"},
+        {"type": "cidr", "value": "2404:6800::/32"},
+        {"type": "domain", "value": "google.com"},
+        {"type": "domain", "value": "googleapis.com"},
+        {"type": "domain", "value": "gstatic.com"}
+      ]
+    },
+    {
+      "id": "cloudflare",
+      "name": "Cloudflare",
+      "category": "cloud",
+      "priority": 110,
+      "signatures": [
+        {"type": "l7_proto", "value": "cloudflare"},
+        {"type": "cidr", "value": "104.16.0.0/12"},
+        {"type": "cidr", "value": "172.64.0.0/13"},
+        {"type": "cidr", "value": "162.158.0.0/15"},
+        {"type": "cidr", "value": "198.41.128.0/17"},
+        {"type": "cidr", "value": "1.1.1.0/24"},
+        {"type": "cidr", "value": "2606:4700::/32"}
+      ]
+    },
+    {
+      "id": "cloudflare_tunnel",
+      "name": "Cloudflare Tunnel",
+      "category": "sec",
+      "priority": 162,
+      "signatures": [
+        {"type": "port", "value": "tcp/7844"},
+        {"type": "port", "value": "udp/7844"}
+      ]
+    },
+    {
+      "id": "microsoft",
+      "name": "Microsoft / M365",
+      "category": "office",
+      "priority": 120,
+      "signatures": [
+        {"type": "l7_proto", "value": "microsoft"},
+        {"type": "l7_proto", "value": "microsoft365"},
+        {"type": "l7_proto", "value": "onedrive"},
+        {"type": "l7_proto", "value": "teams"},
+        {"type": "cidr", "value": "20.190.128.0/18"},
+        {"type": "cidr", "value": "40.126.0.0/18"},
+        {"type": "cidr", "value": "13.107.0.0/16"},
+        {"type": "domain", "value": "microsoft.com"},
+        {"type": "domain", "value": "live.com"},
+        {"type": "domain", "value": "office.com"}
+      ]
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "category": "office",
+      "priority": 135,
+      "signatures": [
+        {"type": "l7_proto", "value": "github"},
+        {"type": "cidr", "value": "140.82.112.0/20"},
+        {"type": "cidr", "value": "185.199.108.0/22"},
+        {"type": "domain", "value": "github.com"},
+        {"type": "domain", "value": "githubusercontent.com"}
+      ]
+    },
+    {
+      "id": "huaweicloud",
+      "name": "华为云",
+      "category": "cloud",
+      "priority": 115,
+      "signatures": [
+        {"type": "l7_proto", "value": "huaweicloud"},
+        {"type": "cidr", "value": "114.115.128.0/17"},
+        {"type": "cidr", "value": "121.36.0.0/16"},
+        {"type": "cidr", "value": "139.9.0.0/16"},
+        {"type": "domain", "value": "huaweicloud.com"},
+        {"type": "domain", "value": "dbankcloud.cn"}
+      ]
+    },
+    {
+      "id": "steam",
+      "name": "Steam",
+      "category": "game",
+      "priority": 140,
+      "signatures": [
+        {"type": "l7_proto", "value": "steam"},
+        {"type": "cidr", "value": "155.133.224.0/19"},
+        {"type": "cidr", "value": "162.254.192.0/21"},
+        {"type": "port", "value": "udp/27015-27050"},
+        {"type": "domain", "value": "steampowered.com"},
+        {"type": "domain", "value": "steamcontent.com"}
+      ]
+    },
+    {
+      "id": "fnos",
+      "name": "飞牛NAS",
+      "category": "nas",
+      "priority": 160,
+      "signatures": [
+        {"type": "port", "value": "udp/7204"},
+        {"type": "port", "value": "tcp/5666-5667"},
+        {"type": "port", "value": "tcp/50001-50018"}
+      ]
+    },
+    {
+      "id": "wireguard",
+      "name": "WireGuard VPN",
+      "category": "sec",
+      "priority": 160,
+      "signatures": [
+        {"type": "l7_proto", "value": "wireguard"},
+        {"type": "port", "value": "udp/51820"}
+      ]
+    },
+    {
+      "id": "huawei_iot",
+      "name": "华为智慧生活",
+      "category": "iot",
+      "priority": 165,
+      "signatures": [
+        {"type": "port", "value": "tcp/5683"},
+        {"type": "port", "value": "udp/5683"},
+        {"type": "domain", "value": "hilink.huawei.com"},
+        {"type": "domain", "value": "iot.hicloud.com"}
+      ]
+    },
+    {
+      "id": "ssh",
+      "name": "SSH 远程终端",
+      "category": "sec",
+      "priority": 150,
+      "signatures": [
+        {"type": "l7_proto", "value": "ssh"},
+        {"type": "payload_ascii", "value": "SSH-2.0-"},
+        {"type": "port", "value": "tcp/22"}
+      ]
+    }
+  ]
+}
