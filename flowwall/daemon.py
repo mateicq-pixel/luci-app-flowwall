@@ -44,10 +44,10 @@ DNSQ_ID_RE = re.compile(r"dnsmasq\[\d+\]:\s+(\d+)\s")
 DNSQ_QUERY_RE = re.compile(r"query\[[A-Z]+\]\s+(\S+)")
 
 DEFAULT_CONFIG: Dict[str, Any] = {
-    "lan_prefix_v4": "10.172.100.",
-    "router_ip_v4": "10.172.100.254",
-    "wan_iface": "pppoe-wan",
-    "poll_interval_sec": 1,
+    "lan_prefix_v4": "auto",
+    "router_ip_v4": "auto",
+    "wan_iface": "auto",
+    "poll_interval_sec": 0.4,
     "publish_interval_sec": 1,
     "db_flush_interval_sec": 60,
     "strict_no_domain": False,
@@ -115,6 +115,7 @@ class FlowWallDaemon:
         self.cfg_path = os.path.join(self.config_dir, "config.json")
         self._cfg_mtime = 0.0
         self.cfg: Dict[str, Any] = dict(DEFAULT_CONFIG)
+        self._detected_router_ip, self._detected_lan_net, self._detected_wan = self._detect_router_network()
         self.reload_config()
 
         self.sigdb = SignatureDatabase(self.config_dir)
@@ -480,10 +481,55 @@ class FlowWallDaemon:
                 pass
         self._ja3_votes.clear()
 
+    @staticmethod
+    def _detect_router_network() -> Tuple[str, Optional[ipaddress.IPv4Network], str]:
+        """Auto-detect router LAN IPv4, LAN CIDR, and default WAN interface on any OpenWrt router."""
+        r_ip = ""
+        r_net: Optional[ipaddress.IPv4Network] = None
+        wan_if = ""
+        try:
+            out = subprocess.check_output(["ip", "-4", "-o", "addr", "show", "dev", "br-lan"], text=True, stderr=subprocess.DEVNULL, timeout=2)
+            m = re.search(r"\binet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)", out)
+            if m:
+                r_ip = m.group(1)
+                r_net = ipaddress.ip_network(f"{m.group(1)}/{m.group(2)}", strict=False)
+        except Exception:
+            pass
+        if not r_ip:
+            try:
+                r_ip = subprocess.check_output(["uci", "-q", "get", "network.lan.ipaddr"], text=True, stderr=subprocess.DEVNULL, timeout=2).strip()
+                if r_ip:
+                    r_net = ipaddress.ip_network(f"{r_ip}/24", strict=False)
+            except Exception:
+                pass
+        try:
+            rt = subprocess.check_output(["ip", "-4", "route", "show", "default"], text=True, stderr=subprocess.DEVNULL, timeout=2)
+            mw = re.search(r"\bdev\s+(\S+)", rt)
+            if mw:
+                wan_if = mw.group(1)
+        except Exception:
+            pass
+        return r_ip, r_net, wan_if
+
+    def _is_lan_v4(self, ip_s: str, lan_pref: str) -> bool:
+        if lan_pref and lan_pref != "auto":
+            return ip_s.startswith(lan_pref)
+        if self._detected_lan_net is not None:
+            try:
+                if ipaddress.IPv4Address(ip_s) in self._detected_lan_net:
+                    return True
+            except ValueError:
+                pass
+        # Universal RFC1918 fallback so multi-VLAN / custom LAN subnets work out-of-the-box!
+        return ip_s.startswith(("192.168.", "10.", "172.16.", "172.17.", "172.18.", "172.19.",
+                                "172.20.", "172.21.", "172.22.", "172.23.", "172.24.", "172.25.",
+                                "172.26.", "172.27.", "172.28.", "172.29.", "172.30.", "172.31."))
+
     def parse_conntrack_lines(self, lines: List[str], now: float, dt: float, first: bool = False) -> int:
         """Process `/proc/net/nf_conntrack` lines (also directly unit-testable offline)."""
-        lan_pref = str(self.cfg.get("lan_prefix_v4") or "10.172.100.")
-        router_ip = str(self.cfg.get("router_ip_v4") or "10.172.100.254")
+        lan_pref = str(self.cfg.get("lan_prefix_v4") or "auto")
+        router_ip_cfg = str(self.cfg.get("router_ip_v4") or "auto")
+        router_ip = self._detected_router_ip if router_ip_cfg in ("", "auto") else router_ip_cfg
         strict_no_dom = bool(self.cfg.get("strict_no_domain", False))
         ndpi_map = self._ntop_cache
         pol_state = self.enforcer.load_state()
@@ -506,7 +552,12 @@ class FlowWallDaemon:
                 except ValueError:
                     continue
             else:
-                if not src.startswith(lan_pref) or src == router_ip or dst.startswith((lan_pref, "224.", "239.", "255.", "127.")):
+                if (
+                    not self._is_lan_v4(src, lan_pref)
+                    or (router_ip and src == router_ip)
+                    or self._is_lan_v4(dst, lan_pref)
+                    or dst.startswith(("224.", "239.", "255.", "127."))
+                ):
                     continue
 
             parts = line.split()

@@ -8,7 +8,10 @@ Provides homepage `安全监控`-style analytics independently for:
 from __future__ import annotations
 
 import collections
-import ctypes as ct
+try:
+    import ctypes as ct
+except ImportError:
+    ct = None  # type: ignore[assignment]
 import datetime
 import glob
 import ipaddress
@@ -37,7 +40,7 @@ class GeoIPResolver:
             "/etc/gately/geoip/country.mmdb",
         ]
         mmdb_path = next((p for p in mmdb_candidates if os.path.isfile(p)), "")
-        if not mmdb_path:
+        if not mmdb_path or ct is None:
             return
 
         try:

@@ -13,7 +13,10 @@ requiring DNS or fixed ports:
 from __future__ import annotations
 
 import dataclasses
-import gzip
+try:
+    import gzip
+except ImportError:
+    gzip = None  # type: ignore[assignment]
 import hashlib
 import struct
 from typing import Dict, Iterator, List, Optional, Set, Tuple
@@ -265,7 +268,12 @@ def iter_pcap_l4_payloads(file_path: str) -> Iterator[Tuple[str, str, int, str, 
 
     Supports `.pcap`, `.cap`, `.pcapng`, and `.gz` compressed captures with zero external packages.
     """
-    opener = gzip.open if file_path.endswith(".gz") else open
+    if file_path.endswith(".gz"):
+        if gzip is None:
+            return
+        opener = gzip.open
+    else:
+        opener = open
     with opener(file_path, "rb") as f:
         data = f.read()
 

@@ -24,7 +24,7 @@ from .security_engine import NativeSecurityEngine
 NFT_TABLE_NAME = "flowwall"
 
 
-def is_protected_ip(ip_str: str, lan_cidrs: Sequence[str] = ("127.0.0.0/8", "10.172.100.0/24", "::1/128", "fe80::/10")) -> bool:
+def is_protected_ip(ip_str: str, lan_cidrs: Sequence[str] = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fe80::/10")) -> bool:
     """Prevent accidental self-lockout of router management or LAN devices."""
     try:
         addr = ipaddress.ip_address(ip_str.strip())
@@ -59,7 +59,7 @@ class PolicyEnforcer:
     def load_state(self) -> Dict[str, Any]:
         default = {
             "enabled": True,
-            "protected_cidrs": ["127.0.0.0/8", "10.172.100.0/24", "::1/128", "fe80::/10"],
+            "protected_cidrs": ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fe80::/10"],
             "whitelist_ips": [],
             "blacklist_ips": [],
             "blocked_apps": [],  # Quick 1-click blocked apps: ["抖音", ...] or "src_ip|app"
