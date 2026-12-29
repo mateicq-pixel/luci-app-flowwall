@@ -126,7 +126,9 @@ flowwall/
 - **[Emerging Threats](https://rules.emergingthreats.net/)** — 失陷主机与已知威胁 IP 列表。
 
 ### 4. 设计启发与社区致谢
-- 特别致谢 **[OpenAppFilter (destan19/OpenAppFilter)](https://github.com/destan19/OpenAppFilter)**、**[banIP (openwrt/packages - dibdot)](https://github.com/openwrt/packages/tree/master/net/banip)** 与 **Gately** 在 OpenWrt 应用识别与边界安全防护领域的长期开源探索与设计启发；FlowWall 在充分吸收社区实践经验的基础上，以纯用户态无上限架构与隔离式原生安全引擎重新独立实现，旨在为用户提供更稳定、免内核冲突、单包开箱即用的替代方案。
+- 特别致谢 **[OpenAppFilter (destan19/OpenAppFilter)](https://github.com/destan19/OpenAppFilter)**、**[banIP (openwrt/packages - dibdot)](https://github.com/openwrt/packages/tree/master/net/banip)** 与 **Gately** 在 OpenWrt 应用识别与边界安全防护领域的长期开源探索与设计启发；
+- 致谢 **[traffic-analyzer (wang12339/traffic-analyzer)](https://github.com/wang12339/traffic-analyzer)**（启发了本项目的 RFC 9001 QUIC Initial 包解密提取 SNI/JA3 与多维设备指纹思路）与 **[LANScope (wxshenchang/lanscope)](https://github.com/wxshenchang/lanscope)**（启发了设备类型自动识别、办公/娱乐时长画像与新设备/流量突增告警设计）；
+- FlowWall 在吸收社区优秀实践的基础上，以纯用户态零外部服务器架构独立重写，旨在为用户提供单包开箱即用的路由器一体化方案。
 
 ---
 
