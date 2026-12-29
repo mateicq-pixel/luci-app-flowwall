@@ -12,8 +12,14 @@
 ### ⚡ 优化 (Improved)
 - （后续识别率、性能与界面优化将自动记录于此）
 
+## [v2.1.1-1] - 2026-12-29
+
 ### 🐛 修复 (Fixed)
-- （后续问题修复将自动记录于此）
+- **修复其他网段路由器（如 `192.168.1.x` / `192.168.x.x` / `10.0.0.x`）安装后识别不到流量的问题**：移除 `DEFAULT_CONFIG` 中硬编码的 `10.172.100.` 网段，改为启动时通过 `br-lan` / `uci` 全自动探测当前路由器 LAN 网段与 WAN 口，并默认支持所有 RFC1918 内网段开箱即用。
+- **修复纯净版 OpenWrt（仅装 `python3-light`）安装后 LuCI 报 `RPC call to luci.flowwall/status failed with error -32000: Object not found` 的致命兼容性问题**：
+  - 将 `security_logs.py` 中的 `ctypes` 与 `l7_inspector.py` 中的 `gzip` 改为可选延迟/容错导入（OpenWrt `python3-light` 默认不含 `python3-ctypes`）；
+  - 优化 `luci.flowwall` 的 `list` 注册流程，确保 `rpcd` 在任何精简 Python 环境下都能稳定注册接口。
+- **彻底修复首页三环形图左侧下沉不齐的问题**：锁定三图标题栏统一固定高度 `height: 32px`、显式压制主题全局按钮高度（`height: 24px; min-height: 0`）并垂直居中对齐环形图与图例。
 
 ---
 
