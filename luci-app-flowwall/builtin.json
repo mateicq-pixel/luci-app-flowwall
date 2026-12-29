@@ -351,6 +351,8 @@
       "signatures": [
         {"type": "port", "value": "tcp/5683"},
         {"type": "port", "value": "udp/5683"},
+        {"type": "port", "value": "tcp/5685"},
+        {"type": "port", "value": "udp/5685"},
         {"type": "domain", "value": "hilink.huawei.com"},
         {"type": "domain", "value": "iot.hicloud.com"}
       ]

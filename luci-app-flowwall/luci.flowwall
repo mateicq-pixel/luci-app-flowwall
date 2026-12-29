@@ -106,26 +106,15 @@ def rpc_status() -> dict:
 
 
 def rpc_live() -> dict:
-    """Lightweight ~1s poll endpoint: only reads runtime status.json, no signature recompilation."""
+    """Ultra-lightweight millisecond-level poll endpoint reading /tmp/flowwall/live.json."""
+    fast = read_json("/tmp/flowwall/live.json", {})
+    if fast and ("active_apps" in fast or "live_recog" in fast):
+        return fast
     live = read_json(RUNTIME_STATUS, {})
-    pol_st = PolicyEnforcer(CONFIG_DIR).load_state()
-    blocked_set = set(str(x) for x in (pol_st.get("blocked_apps") or []))
-    app_windows = live.get("app_windows") or {"1h": [], "24h": [], "7d": []}
-    for wlist in app_windows.values():
-        for item in wlist:
-            ap = item.get("app") or ""
-            item["blocked"] = (ap in blocked_set) or (f"*|{ap}" in blocked_set)
     return {
         "t": live.get("t") or 0,
-        "since": live.get("since") or 0,
-        "app_windows": app_windows,
-        "recognition": live.get("recognition") or {},
-        "recognition_windows": live.get("recognition_windows") or {},
-        "native_security": enf.sec_engine.status_summary(),
-        "actions": live.get("actions") or {},
-        "terminals": live.get("terminals") or [],
-        "daemon_running": bool(daemon_pid()),
-        "daemon_pid": daemon_pid(),
+        "app_windows": live.get("app_windows") or {},
+        "live_recog": (live.get("recognition_windows") or {}).get("live") or live.get("recognition") or {},
     }
 
 
@@ -312,6 +301,7 @@ def main() -> None:
                 "auto_ban_hours": 24,
             },
             "update_threat_feeds": {},
+            "reset_stats": {},
             "restart_daemon": {},
         }))
         return
@@ -407,6 +397,44 @@ def main() -> None:
             if upd.get("ok"):
                 enf.apply_base_table()
             res = upd
+        elif method == "reset_stats":
+            try:
+                # Run stop -> wipe DBs -> clear /tmp caches -> start in a detached background session
+                # so rpcd never times out or kills the restart mid-way!
+                reset_sh = (
+                    "/etc/init.d/flowwall stop >/dev/null 2>&1 || true; "
+                    "[ -x /etc/init.d/vt-flow ] && /etc/init.d/vt-flow stop >/dev/null 2>&1 || true; "
+                    "sleep 1; "
+                    "python3 -c '"
+                    "import os,sqlite3\n"
+                    "for p,ts in [(\"/var/lib/flowwall/flowwall.db\",[\"hourly_flow\"]),(\"/etc/local-sec/flow.db\",[\"flow\",\"wan_flow\",\"app_dur\"])]:\n"
+                    " if os.path.exists(p):\n"
+                    "  c=sqlite3.connect(p)\n"
+                    "  try: c.execute(\"PRAGMA wal_checkpoint(TRUNCATE)\")\n"
+                    "  except Exception: pass\n"
+                    "  with c:\n"
+                    "   for t in ts:\n"
+                    "    try: c.execute(\"DELETE FROM \"+t)\n"
+                    "    except Exception: pass\n"
+                    "  try: c.execute(\"PRAGMA wal_checkpoint(TRUNCATE)\")\n"
+                    "  except Exception: pass\n"
+                    "  c.close()\n"
+                    "' >/dev/null 2>&1 || true; "
+                    "rm -f /tmp/vt-flow/*.json /tmp/flowwall/status.json 2>/dev/null || true; "
+                    "mkdir -p /tmp/vt-flow; touch /tmp/vt-flow/.wan_reset; "
+                    "/etc/init.d/flowwall start >/dev/null 2>&1 || true; "
+                    "[ -x /etc/init.d/vt-flow ] && /etc/init.d/vt-flow start >/dev/null 2>&1 || true"
+                )
+                subprocess.Popen(
+                    ["sh", "-c", reset_sh],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                res = {"ok": True, "message": "已触发全量清零重置，约 3 秒后自动刷新"}
+            except Exception as exc:
+                res = {"ok": False, "message": f"重置失败: {exc}"}
         elif method == "restart_daemon":
             r = subprocess.run(["/etc/init.d/flowwall", "restart"], capture_output=True, text=True, timeout=10)
             res = {"ok": r.returncode == 0, "message": "已重启 FlowWall 守护进程" if r.returncode == 0 else r.stderr}

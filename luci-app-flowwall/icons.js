@@ -451,12 +451,15 @@ function renderDualDonutCard(opts) {
 		class: 'fw-dual-card',
 		style: 'flex:1 1 640px;min-width:0;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px;margin-top:14px;'
 	});
-	var body = E('div', { class: 'fw-dual-body', style: 'display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;align-items:start;' });
+	var body = E('div', { class: 'fw-dual-body', style: 'display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start;' });
 	card.appendChild(body);
 
 	function buildBlock(b) {
 		var wrap = E('div', { class: 'fw-dual-block', style: 'min-width:0;' });
-		wrap.appendChild(E('div', { style: 'font-size:13.5px;font-weight:700;color:#0f172a;margin-bottom:8px;' }, b.label || ''));
+		wrap.appendChild(E('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;min-height:28px;margin-bottom:10px;' }, [
+			E('div', { style: 'font-size:14px;font-weight:700;color:#0f172a;line-height:1.2;' }, b.label || ''),
+			b.rightNode || ''
+		]));
 
 		var rawRows = (b.rows || []).filter(function(r) { return r && r.val > 0; });
 		rawRows.sort(function(x, y) { return y.val - x.val; });
@@ -473,8 +476,8 @@ function renderDualDonutCard(opts) {
 			if (r.name === '未识别' && unkRow === null) unkRow = r;
 			else rest0.push(r);
 		});
-		var slices = rest0.slice(0, maxN);
-		if (rest0.length > maxN) {
+		var slices = (maxN <= 0) ? rest0.slice() : rest0.slice(0, maxN);
+		if (maxN > 0 && rest0.length > maxN) {
 			var rest = rest0.slice(maxN).reduce(function(acc, r) { return acc + r.val; }, 0);
 			if (rest > 0) slices.push({ name: '其他应用', val: rest, isOther: true });
 		}
@@ -488,9 +491,9 @@ function renderDualDonutCard(opts) {
 		var curAngle = 0;
 		slices.forEach(function(s, idx) {
 			var pct = (s.val * 100) / total;
-			var sweep = Math.max(1.2, (s.val / total) * 360);
+			var sweep = Math.max(0.6, (s.val / total) * 360);
 			var endAngle = Math.min(360, curAngle + sweep);
-			var color = PIE_COLORS[idx % PIE_COLORS.length];
+			var color = (s.name === '未识别') ? '#ef4444' : (idx < PIE_COLORS.length ? PIE_COLORS[idx] : 'hsl(' + Math.round((idx * 137.508) % 360) + ',62%,52%)');
 			var path = svgEl('path', {
 				d: donutArcPath(105, 105, 88, 54, curAngle, endAngle),
 				fill: color,
@@ -514,16 +517,16 @@ function renderDualDonutCard(opts) {
 		svg.appendChild(centerTop);
 		svg.appendChild(centerVal);
 
-		var legend = E('div', { class: 'fw-dual-legend', style: 'flex:1 1 130px;min-width:0;max-height:196px;overflow:auto;display:flex;flex-direction:column;gap:6px;padding-right:4px;' },
+		var legend = E('div', { class: 'fw-dual-legend', style: 'flex:1 1 135px;min-width:0;max-height:200px;overflow:auto;display:flex;flex-direction:column;gap:5px;padding-right:3px;' },
 			slices.map(function(s, idx) {
 				var pct = (s.val * 100) / total;
-				var color = (s.name === '未识别') ? '#ef4444' : PIE_COLORS[idx % PIE_COLORS.length];
-				return E('div', { style: 'display:flex;align-items:center;gap:5px;font-size:11.5px;' }, [
-					E('span', { style: 'width:9px;height:9px;border-radius:50%;background:' + color + ';flex:none;' }),
-					s.isOther ? E('span', { style: 'width:18px;height:18px;display:inline-block;flex:none;' }) : appIcon(s.name, 18),
-					E('span', { style: 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1e293b;font-weight:500;' }, s.name),
-					E('span', { style: 'min-width:46px;text-align:right;font-weight:600;color:#0f172a;font-variant-numeric:tabular-nums;' }, pct.toFixed(1) + '%'),
-					E('span', { style: 'color:#94a3b8;font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap;min-width:52px;text-align:right;' }, b.fmtVal(s.val))
+				var color = (s.name === '未识别') ? '#ef4444' : (idx < PIE_COLORS.length ? PIE_COLORS[idx] : 'hsl(' + Math.round((idx * 137.508) % 360) + ',62%,52%)');
+				return E('div', { style: 'display:flex;align-items:center;gap:5px;font-size:11.5px;min-width:0;' }, [
+					E('span', { style: 'width:8px;height:8px;border-radius:50%;background:' + color + ';flex:none;' }),
+					s.isOther ? E('span', { style: 'width:16px;height:16px;display:inline-block;flex:none;' }) : appIcon(s.name, 16),
+					E('span', { style: 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1e293b;font-weight:500;', title: s.name + ' · ' + b.fmtVal(s.val) }, s.name),
+					E('span', { style: 'min-width:38px;text-align:right;font-weight:600;color:#0f172a;font-variant-numeric:tabular-nums;flex:none;' }, pct < 0.1 && pct > 0 ? '<0.1%' : pct.toFixed(1) + '%'),
+					b.hideVal ? '' : E('span', { style: 'color:#64748b;font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right;flex:none;' }, b.fmtVal(s.val))
 				]);
 			})
 		);

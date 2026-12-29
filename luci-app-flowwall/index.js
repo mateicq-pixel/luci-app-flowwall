@@ -135,8 +135,8 @@ function ensureResponsiveCss() {
 		'.fw-toolbar { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:10px 16px; margin-bottom:14px; }',
 		'.fw-toolbar-controls { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }',
 		'.fw-active-body { display:flex; flex-wrap:nowrap; gap:6px; align-items:flex-start; width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; }',
-		'.fw-dual-body { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:18px; align-items:start; }',
-		'.fw-dual-svg { width:180px; height:180px; max-width:none; }',
+		'.fw-dual-body { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:16px; align-items:start; }',
+		'.fw-dual-svg { width:176px; height:176px; max-width:none; }',
 		'.fw-two-col { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:14px; margin-top:14px; align-items:stretch; }',
 		'.fw-three-col { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:14px; margin-top:14px; align-items:stretch; }',
 		'.fw-term-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:12px; }',
@@ -153,7 +153,7 @@ function ensureResponsiveCss() {
 		'  .fw-kpi-card { padding:18px 22px; }',
 		'  .fw-kpi-val { font-size:28px; }',
 		'  .fw-dual-body { gap:24px; }',
-		'  .fw-dual-svg { width:220px; height:220px; }',
+		'  .fw-dual-svg { width:210px; height:210px; }',
 		'  .fw-term-grid { grid-template-columns:repeat(auto-fill, minmax(380px, 1fr)); gap:16px; }',
 		'}',
 
@@ -162,13 +162,13 @@ function ensureResponsiveCss() {
 		'  .fw-root { max-width:2060px; font-size:14.5px; }',
 		'  .fw-kpi-grid, .fw-two-col, .fw-three-col { gap:16px; }',
 		'  .fw-kpi-card { padding:16px 18px; }',
-		'  .fw-dual-svg { width:205px; height:205px; }',
+		'  .fw-dual-svg { width:195px; height:195px; }',
 		'  .fw-term-grid { grid-template-columns:repeat(auto-fill, minmax(350px, 1fr)); gap:14px; }',
 		'}',
 
 		/* 23-inch / 24-inch 1080p (1360px - 1920px) */
 		'@media (min-width: 1360px) and (max-width: 1920px) {',
-		'  .fw-dual-svg { width:172px; height:172px; }',
+		'  .fw-dual-svg { width:165px; height:165px; }',
 		'  .fw-dual-body { gap:14px; }',
 		'}',
 
@@ -428,6 +428,8 @@ return view.extend({
 	recogRange: '24h',
 	tsMode: 'live',
 	overviewTerm: '*',
+	pieLeftTab: 'bytes',
+	pieRightTab: 'all_apps',
 	rankBy: 'bytes',
 	bottomBy: 'layer',
 	durPctMode: false,
@@ -501,38 +503,43 @@ return view.extend({
 
 		var kpis = E('div', { class: 'fw-kpi-grid' }, [
 			(function() {
-				var cur = self.recogRange || '24h';
+				var cur = self.recogRange || 'live';
 				var rw = (data.recognition_windows || {})[cur] || {};
-				var useW = (cur !== 'live') && (rw.total_bytes !== undefined);
-				var pctN = Number(useW ? rw.non_domain_pct : (rec.non_domain_pct || 0)).toFixed(2) + '%';
-				var lbl = ({ 'live': '实时', '1h': '1小时', '3h': '3小时', '24h': '24小时', '7d': '7日', '31d': '31日' })[cur] || cur;
-				return makeKpi('纯特征 / 行为识别率', pctN,
-					useW ? ('滚动窗口 ' + lbl + ' · 不依赖域名 (AC + L7 + 包长时序 + 专属IP)') : '不依赖域名 (AC + L7 + 包长时序 + 专属IP)',
+				var hasW = (rw.total_bytes !== undefined);
+				var pctN = Number(hasW ? rw.non_domain_pct : (rec.non_domain_pct || 0)).toFixed(2) + '%';
+				var lbl = ({ 'live': '实时(15秒)', '1h': '1小时', '3h': '3小时', '24h': '24小时', '7d': '7日', '31d': '31日' })[cur] || cur;
+				var card = makeKpi('纯特征 / 行为识别率', pctN,
+					cur === 'live' ? '最近 15 秒实时滑动窗口 · 不依赖域名' : ('滚动窗口 ' + lbl + ' · 不依赖域名'),
 					'#2563eb');
+				self._kpiNonDomVal = card.querySelector('.fw-kpi-val');
+				return card;
 			})(),
 			(function() {
-				var RANGES = [['live', '实时'], ['1h', '1小时'], ['3h', '3小时'], ['24h', '24H'], ['7d', '7天'], ['31d', '31天']];
-				var cur = self.recogRange || '24h';
+				var RANGES = [['live', '实时'], ['1h', '1H'], ['3h', '3H'], ['24h', '24H'], ['7d', '7天'], ['31d', '31天']];
+				var cur = self.recogRange || 'live';
 				var btns = E('div', { style: 'display:inline-flex;border:1px solid #e2e8f0;border-radius:6px;overflow:hidden;flex:0 0 auto;' },
 					RANGES.map(function(r) {
 						var on = (r[0] === cur);
 						return E('button', {
 							type: 'button',
-							style: 'font-size:11px;line-height:1.6;padding:1px 6px;border:0;cursor:pointer;white-space:nowrap;' +
+							style: 'font-size:10.5px;line-height:1.55;padding:1px 5px;border:0;cursor:pointer;white-space:nowrap;' +
 								(on ? 'background:#ecfdf5;color:#047857;font-weight:700;' : 'background:#fff;color:#64748b;font-weight:500;'),
 							click: function() { self.recogRange = r[0]; self.rerenderTabs(); }
 						}, r[1]);
 					})
 				);
 				var rw = (data.recognition_windows || {})[cur] || {};
-				var useW = (cur !== 'live') && (rw.total_bytes !== undefined);
-				var src = useW ? rw : rec;
+				var hasW = (rw.total_bytes !== undefined);
+				var src = hasW ? rw : rec;
 				var pct = Number(src.total_pct || 0).toFixed(2) + '%';
 				var label = ({ 'live': '实时', '1h': '1小时', '3h': '3小时', '24h': '24小时', '7d': '7日', '31d': '31日' })[cur] || cur;
-				var sub = useW
-					? ('滚动窗口 ' + label + ' 采样 ' + fmtBytes(src.total_bytes || 0))
-					: ('实时总采样 ' + fmtBytes(src.total_bytes || 0));
-				return makeKpi('综合识别率 (零HTTPS兜底)', pct, sub, '#10b981', btns);
+				var sub = cur === 'live'
+					? ('最近 15 秒实时采样 ' + fmtBytes(src.total_bytes || 0))
+					: ('滚动窗口 ' + label + ' 采样 ' + fmtBytes(src.total_bytes || 0));
+				var card = makeKpi('综合识别率', pct, sub, '#10b981', btns);
+				self._kpiTotVal = card.querySelector('.fw-kpi-val');
+				self._kpiTotSub = card.lastChild;
+				return card;
 			})(),
 			makeKpi('特征总数 / 应用总数',
 				Number(sig.signature_count || 0).toLocaleString() + ' / ' + Number(sig.app_count || 0).toLocaleString(),
@@ -604,26 +611,57 @@ return view.extend({
 			return { name: _layerShort[k], val: Number(_merged[k] || 0) };
 		}).filter(function(r) { return r.val > 0; });
 
+		// 三个独立环形图一排展示：
+		// 1) 应用流量消耗 / 使用时长（合二为一标签切换）
+		// 2) 全量应用流量识别分布（仪表盘同款大图，独立一格）
+		// 3) 识别分层流量占比（独立一格）
+		var pLeft = self.pieLeftTab || 'bytes';
+		var leftTabs = E('div', { style: 'display:inline-flex;border:1px solid #e2e8f0;border-radius:999px;overflow:hidden;' }, [
+			['bytes', '流量消耗'],
+			['dur', '使用时长']
+		].map(function(t) {
+			var on = (pLeft === t[0]);
+			return E('button', {
+				type: 'button',
+				style: 'font-size:11px;padding:2px 9px;border:0;cursor:pointer;' +
+					(on ? 'background:#eff6ff;color:#1d4ed8;font-weight:700;' : 'background:#fff;color:#64748b;font-weight:500;'),
+				click: function() { self.pieLeftTab = t[0]; self.rerenderTabs(); }
+			}, t[1]);
+		}));
+
+		var recogPctVal = Number(_rl.total_pct != null ? _rl.total_pct : (rec.total_pct || 0)).toFixed(1) + '%';
+
 		var dualDonutCard = renderDualDonutCard({
 			blocks: [
-				{
+				pLeft === 'dur' ? {
 					label: '应用使用时长分布',
+					rightNode: leftTabs,
 					rows: winApps.map(function(a) { return { name: a.app, val: Number(a.dur_sec || 0) }; }),
 					fmtVal: fmtDur,
-					emptyText: '正在采集应用活跃时长（约 6 秒刷新）…'
-				},
-				{
+					emptyText: '正在采集应用活跃时长…'
+				} : {
 					label: '应用流量消耗分布',
+					rightNode: leftTabs,
 					rows: winApps.map(function(a) { return { name: a.app, val: Number(a.total || 0) }; }),
 					fmtVal: fmtBytes,
-					emptyText: '正在采集应用流量消耗（约 6 秒刷新）…'
+					emptyText: '正在采集应用流量消耗…'
+				},
+				{
+					label: '全量应用识别 · ' + winApps.length + ' 项',
+					rows: winApps.map(function(a) { return { name: a.app, val: Number(a.total || 0) }; }),
+					fmtVal: fmtBytes,
+					maxSlices: 0,
+					hideVal: true,
+					centerLabel: '流量识别率',
+					centerValue: recogPctVal,
+					emptyText: '正在采集全量应用识别数据…'
 				},
 				{
 					label: '识别分层流量占比',
 					rows: _layerRows,
 					fmtVal: fmtBytes,
 					centerLabel: '流量识别率',
-					centerValue: Number((_rl.total_pct || 0)).toFixed(1) + '%',
+					centerValue: recogPctVal,
 					emptyText: '正在采集识别分层数据…'
 				}
 			]
@@ -668,12 +706,14 @@ return view.extend({
 		var activeTitle = E('div', { style: 'font-size:12.5px;font-weight:600;color:#64748b;margin-bottom:10px;' }, '活跃应用');
 		var activeBody = E('div', { class: 'fw-active-body' });
 		var activeStrip = E('div', {
-			style: 'background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px 14px;margin-top:14px;'
+			style: 'background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px 14px;margin-top:14px;',
+			mouseenter: function() { self._activeHover = true; },
+			mouseleave: function() { self._activeHover = false; }
 		}, [activeTitle, activeBody]);
 
 		function paintActive(list) {
 			var built = buildActiveNodes(list);
-			activeTitle.textContent = '活跃应用（' + built.count + '）· 秒级刷新';
+			activeTitle.textContent = '活跃应用 (' + built.count + ')';
 			activeBody.innerHTML = '';
 			built.nodes.forEach(function(n) { activeBody.appendChild(n); });
 			// 悬停中重建后刷新弹窗内容（时间/五元组可能已变）
@@ -1212,6 +1252,8 @@ return view.extend({
 				]);
 			});
 
+			var wf = t.work_fun || {};
+			var hasWf = (Number(wf.work_sec || 0) + Number(wf.fun_sec || 0)) > 0;
 			return E('div', {
 				style: 'border:1.5px solid ' + (selected ? '#2563eb' : '#e2e8f0') + ';border-radius:10px;padding:12px 14px;background:#fff;cursor:pointer;',
 				click: function() {
@@ -1219,12 +1261,18 @@ return view.extend({
 					self.rerenderTabs();
 				}
 			}, [
-				E('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;' }, [
-					E('div', { style: 'font-weight:700;font-size:13.5px;color:#0f172a;' }, titleTxt),
+				E('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;' }, [
+					E('div', { style: 'display:flex;align-items:center;gap:6px;font-weight:700;font-size:13.5px;color:#0f172a;' }, [
+						E('span', {}, (t.device_icon || '🔌') + ' ' + titleTxt),
+						t.device_type ? E('span', { style: 'font-size:11px;font-weight:500;padding:1px 7px;border-radius:999px;background:#eef2ff;color:#4338ca;' }, t.device_type) : ''
+					]),
 					E('span', { style: 'font-size:12px;color:#475569;font-variant-numeric:tabular-nums;' },
 						'时长 ' + fmtDur(t.dur_sec) + ' · ' + fmtBytes(t.total))
 				]),
-				t.mac ? E('div', { style: 'font-size:11px;color:#94a3b8;font-family:monospace;margin-bottom:6px;' }, 'MAC: ' + t.mac.toUpperCase()) : '',
+				E('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:#94a3b8;margin-bottom:6px;flex-wrap:wrap;' }, [
+					t.mac ? E('span', { style: 'font-family:monospace;' }, 'MAC: ' + t.mac.toUpperCase() + (t.vendor ? ' (' + t.vendor + ')' : '')) : E('span', {}, ''),
+					hasWf ? E('span', { style: 'color:#475569;' }, '办公/工具 ' + wf.work_pct + '% · 娱乐 ' + wf.fun_pct + '%') : ''
+				]),
 				E('div', {}, appPills.length ? appPills : E('span', { style: 'font-size:12px;color:#94a3b8;' }, '当前无活跃外网应用'))
 			]);
 		})) : E('div', { style: 'color:#94a3b8;font-size:13px;' }, '正在识别内网活跃终端…');
@@ -1854,9 +1902,9 @@ return view.extend({
 		this.rerenderTabs();
 
 		poll.add(function() {
-			// Skip background DOM replace if user is typing in an input/textarea
+			// Skip background DOM replace if user is typing or hovering over active-apps strip
 			var ae = document.activeElement;
-			if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT'))
+			if (self._activeHover || (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')))
 				return Promise.resolve();
 			if (self.activeTab === 'overview' || self.activeTab === 'policies') {
 				return callStatus().then(function(st) {
@@ -1873,18 +1921,28 @@ return view.extend({
 			return Promise.resolve();
 		}, 8);
 
-		// 1 秒级刷新：仅重绘「活跃应用」图标条，不重绘整页
-		poll.add(function() {
-			if (self.activeTab !== 'overview' || typeof self._paintActive !== 'function')
-				return Promise.resolve();
-			if (self.overviewTerm && self.overviewTerm !== '*')
-				return Promise.resolve(); // 指定终端时沿用 8 秒整页刷新（含终端过滤）
-			return callLive().then(function(lv) {
-				var wl = (lv && lv.app_windows && lv.app_windows[self.overviewWindow || '24h']) || [];
-				if (!wl.length) return;
-				self._paintActive(wl);
-			}).catch(function() {});
-		}, 1);
+		// 毫秒级刷新（350ms）：仅局部更新「活跃应用」图标条与「实时」识别率，不重绘整页
+		if (self._msTimer) clearInterval(self._msTimer);
+		var liveBusy = false;
+		self._msTimer = setInterval(function() {
+			if (document.hidden || liveBusy || self.activeTab !== 'overview') return;
+			liveBusy = true;
+			callLive().then(function(lv) {
+				if (!self._activeHover) {
+					if (lv && lv.active_apps && lv.active_apps.length && (!self.overviewTerm || self.overviewTerm === '*')) {
+						if (typeof self._paintActive === 'function') self._paintActive(lv.active_apps);
+					} else if (lv && lv.app_windows && (!self.overviewTerm || self.overviewTerm === '*')) {
+						var wl = lv.app_windows[self.overviewWindow || '24h'] || [];
+						if (wl.length && typeof self._paintActive === 'function') self._paintActive(wl);
+					}
+				}
+				if (lv && lv.live_recog && (self.recogRange || 'live') === 'live') {
+					if (self._kpiNonDomVal) self._kpiNonDomVal.textContent = Number(lv.live_recog.non_domain_pct || 0).toFixed(2) + '%';
+					if (self._kpiTotVal) self._kpiTotVal.textContent = Number(lv.live_recog.total_pct || 0).toFixed(2) + '%';
+					if (self._kpiTotSub) self._kpiTotSub.textContent = '最近 15 秒实时采样 ' + fmtBytes(lv.live_recog.total_bytes || 0);
+				}
+			}).catch(function() {}).then(function() { liveBusy = false; });
+		}, 350);
 
 		return E('div', { class: 'cbi-map fw-root' }, [
 			E('div', { class: 'fw-header' }, [
