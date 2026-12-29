@@ -456,8 +456,8 @@ function renderDualDonutCard(opts) {
 
 	function buildBlock(b) {
 		var wrap = E('div', { class: 'fw-dual-block', style: 'min-width:0;' });
-		wrap.appendChild(E('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;min-height:28px;margin-bottom:10px;' }, [
-			E('div', { style: 'font-size:14px;font-weight:700;color:#0f172a;line-height:1.2;' }, b.label || ''),
+		wrap.appendChild(E('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;height:32px;margin-bottom:10px;overflow:hidden;' }, [
+			E('div', { style: 'font-size:14px;font-weight:700;color:#0f172a;line-height:32px;white-space:nowrap;' }, b.label || ''),
 			b.rightNode || ''
 		]));
 
@@ -531,7 +531,7 @@ function renderDualDonutCard(opts) {
 			})
 		);
 
-		wrap.appendChild(E('div', { class: 'fw-dual-inner', style: 'display:flex;align-items:flex-start;gap:12px;' }, [svg, legend]));
+		wrap.appendChild(E('div', { class: 'fw-dual-inner', style: 'display:flex;align-items:center;gap:12px;' }, [svg, legend]));
 		return wrap;
 	}
 

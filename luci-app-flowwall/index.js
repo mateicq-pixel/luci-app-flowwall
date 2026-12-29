@@ -623,7 +623,7 @@ return view.extend({
 			var on = (pLeft === t[0]);
 			return E('button', {
 				type: 'button',
-				style: 'font-size:11px;padding:2px 9px;border:0;cursor:pointer;' +
+				style: 'font-size:11px;height:24px;min-height:0;line-height:22px;padding:0 10px;margin:0;border:0;cursor:pointer;display:inline-flex;align-items:center;' +
 					(on ? 'background:#eff6ff;color:#1d4ed8;font-weight:700;' : 'background:#fff;color:#64748b;font-weight:500;'),
 				click: function() { self.pieLeftTab = t[0]; self.rerenderTabs(); }
 			}, t[1]);

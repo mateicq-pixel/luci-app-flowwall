@@ -6,13 +6,80 @@ import os
 import subprocess
 import sys
 
+# Fast-path RPCD `list` BEFORE importing heavy modules so `rpcd` ALWAYS registers
+# `luci.flowwall` cleanly even on minimal OpenWrt builds!
+if len(sys.argv) > 1 and sys.argv[1] == "list":
+    print(json.dumps({
+        "status": {},
+        "live": {},
+        "list_apps": {},
+        "get_logs": {},
+        "security_logs": {"days": 1},
+        "nft_preview": {},
+        "save_config": {
+            "strict_no_domain": False,
+            "bt_correlate": True,
+            "online_update_enabled": True,
+            "online_schedule": "str",
+            "online_update_hour": 4,
+            "auto_learn_enabled": True,
+            "auto_learn_interval_min": 10,
+            "keep_snapshots": 10,
+            "upload_rate_kb": 50,
+            "download_rate_kb": 400,
+            "video_rate_kb": 120,
+            "chat_rate_kb": 8,
+            "call_min_rate_kb": 2,
+            "bt_min_bytes_kb": 100,
+        },
+        "save_user_rules": {"aliases": {}, "domains": {}},
+        "upsert_app": {
+            "app_id": "str",
+            "name": "str",
+            "category_id": "str",
+            "category_name": "str",
+            "signatures_text": "str",
+            "replace": False,
+        },
+        "delete_app": {"app_id": "str"},
+        "rollback_sigs": {"snap": "str"},
+        "learn_now": {},
+        "update_online": {},
+        "sync_user_assets": {},
+        "learn_pcap": {"app_id": "str", "name": "str", "category_id": "str"},
+        "toggle_block_app": {"app": "str", "src_ip": "str", "block": True},
+        "save_policies": {"enabled": True, "app_policies": [], "whitelist_ips": []},
+        "ban_ip": {"ip": "str", "reason": "str"},
+        "unban_ip": {"ip": "str"},
+        "save_security_config": {
+            "native_enabled": True,
+            "threat_intel_enabled": True,
+            "threat_feeds": [],
+            "honeypot_enabled": True,
+            "honeypot_ports": [],
+            "ssh_guard_enabled": True,
+            "ssh_max_fails": 5,
+            "scan_guard_enabled": True,
+            "scan_rate_per_sec": 45,
+            "auto_ban_hours": 24,
+        },
+        "update_threat_feeds": {},
+        "reset_stats": {},
+        "restart_daemon": {},
+    }))
+    sys.exit(0)
+
 sys.path.insert(0, "/usr/share/flowwall")
 
-from flowwall.daemon import DEFAULT_CONFIG  # noqa: E402
-from flowwall.enforcer import PolicyEnforcer, UnifiedFirewallCollector  # noqa: E402
-from flowwall.learner import AutoLearner  # noqa: E402
-from flowwall.security_logs import collect_separated_security_logs  # noqa: E402
-from flowwall.sigdb import SignatureDatabase  # noqa: E402
+try:
+    from flowwall.daemon import DEFAULT_CONFIG  # noqa: E402
+    from flowwall.enforcer import PolicyEnforcer, UnifiedFirewallCollector  # noqa: E402
+    from flowwall.learner import AutoLearner  # noqa: E402
+    from flowwall.security_logs import collect_separated_security_logs  # noqa: E402
+    from flowwall.sigdb import SignatureDatabase  # noqa: E402
+except Exception as _imp_err:
+    print(json.dumps({"ok": False, "error": f"缺少 Python 依赖模块 ({_imp_err})，请执行: opkg install python3-light python3-sqlite3"}))
+    sys.exit(0)
 
 CONFIG_DIR = "/etc/flowwall"
 DATA_DIR = "/var/lib/flowwall"
