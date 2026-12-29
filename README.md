@@ -130,7 +130,13 @@ flowwall/
 
 ---
 
+## 联系方式与反馈 (Contact)
+
+- **Telegram**：[@DsFirewall](https://t.me/DsFirewall)
+- 欢迎通过 Telegram 或 GitHub Issues 反馈使用问题、提交新的应用特征或交流优化建议！
+
+---
+
 ## 许可证 (License)
 
 本项目采用 **GPL-3.0-or-later** 许可证开源，详见 [LICENSE](LICENSE)。
-欢迎提交 Issue / PR 共同完善应用特征库与安全防护规则！
