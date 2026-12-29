@@ -20,7 +20,7 @@ var callSaveCfg = rpc.declare({
 	object: 'luci.flowwall',
 	method: 'save_config',
 	params: [
-		'strict_no_domain', 'bt_correlate', 'online_update_enabled', 'online_schedule',
+		'strict_no_domain', 'bt_correlate', 'perf_profile', 'online_update_enabled', 'online_schedule',
 		'online_update_hour', 'auto_learn_enabled', 'auto_learn_interval_min', 'keep_snapshots',
 		'upload_rate_kb', 'download_rate_kb', 'video_rate_kb', 'chat_rate_kb', 'call_min_rate_kb', 'bt_min_bytes_kb'
 	],
@@ -43,6 +43,19 @@ var callToggleBlockApp = rpc.declare({ object: 'luci.flowwall', method: 'toggle_
 var callSavePolicies = rpc.declare({ object: 'luci.flowwall', method: 'save_policies', params: ['enabled', 'app_policies', 'whitelist_ips'], expect: {} });
 var callBanIp = rpc.declare({ object: 'luci.flowwall', method: 'ban_ip', params: ['ip', 'reason'], expect: {} });
 var callUnbanIp = rpc.declare({ object: 'luci.flowwall', method: 'unban_ip', params: ['ip'], expect: {} });
+var callUnbanAutoIp = rpc.declare({ object: 'luci.flowwall', method: 'unban_auto_ip', params: ['ip'], expect: {} });
+var callSaveDeviceOverride = rpc.declare({
+	object: 'luci.flowwall',
+	method: 'save_device_override',
+	params: ['key', 'ip', 'alias', 'device_type', 'limit_mbps'],
+	expect: {}
+});
+var callClassifyUnknown = rpc.declare({
+	object: 'luci.flowwall',
+	method: 'classify_unknown',
+	params: ['dst_ip', 'host', 'app_name', 'category_name'],
+	expect: {}
+});
 var callSaveSecCfg = rpc.declare({
 	object: 'luci.flowwall',
 	method: 'save_security_config',
@@ -121,10 +134,57 @@ var CATEGORIES = [
 	'办公与协作', '电商与生活', '云服务与基础设施', '自建与内网服务', '安全与隧道', '系统与网络'
 ];
 
+function detectDarkMode() {
+	try {
+		var html = document.documentElement;
+		var body = document.body;
+		if (html.getAttribute('data-darkmode') === 'true' || html.getAttribute('data-theme') === 'dark') return true;
+		if (body && (body.classList.contains('dark') || body.classList.contains('dark-mode'))) return true;
+		var targets = [document.querySelector('#maincontent'), document.querySelector('.main-right'), body, html];
+		for (var i = 0; i < targets.length; i++) {
+			var el = targets[i];
+			if (!el) continue;
+			var bg = getComputedStyle(el).backgroundColor || '';
+			var m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?/);
+			if (m) {
+				var alpha = m[4] !== undefined ? parseFloat(m[4]) : 1;
+				if (alpha > 0.15) {
+					var lum = 0.299 * parseInt(m[1], 10) + 0.587 * parseInt(m[2], 10) + 0.114 * parseInt(m[3], 10);
+					return lum < 130;
+				}
+			}
+		}
+	} catch (e) {}
+	return false;
+}
+
 function ensureResponsiveCss() {
 	if (document.getElementById('fw-responsive-css')) return;
 	var css = [
-		'.fw-root { width:100%; max-width:1960px; margin:0 auto; box-sizing:border-box; }',
+		/* Automatic Light & Dark Theme CSS Variables (fixes invisible white-on-white text in Dark LuCI themes!) */
+		'.fw-root { --fw-card:#ffffff; --fw-sub:#f8fafc; --fw-border:#e2e8f0; --fw-text:#0f172a; --fw-text2:#334155; --fw-muted:#64748b; --fw-pill:#f1f5f9; width:100%; max-width:1960px; margin:0 auto; box-sizing:border-box; color:var(--fw-text); }',
+		'.fw-root.fw-dark { --fw-card:#1e293b; --fw-sub:#0f172a; --fw-border:#334155; --fw-text:#f1f5f9; --fw-text2:#cbd5e1; --fw-muted:#94a3b8; --fw-pill:#334155; }',
+		'.fw-root [style*="background:#fff"], .fw-root [style*="background: #fff"], .fw-root .fw-kpi-card, .fw-root .fw-toolbar, .fw-root .fw-dual-card { background:var(--fw-card) !important; border-color:var(--fw-border) !important; color:var(--fw-text) !important; }',
+		'.fw-root [style*="background:#f8fafc"], .fw-root [style*="background: #f8fafc"] { background:var(--fw-sub) !important; border-color:var(--fw-border) !important; color:var(--fw-text2) !important; }',
+		'.fw-root h3, .fw-root h4, .fw-root h5, .fw-root strong, .fw-root label, .fw-root summary { color:var(--fw-text) !important; }',
+		'.fw-root [style*="color:#0f172a"], .fw-root [style*="color:#1e293b"], .fw-root [style*="color:#334155"] { color:var(--fw-text) !important; }',
+		'.fw-root [style*="color:#475569"], .fw-root [style*="color:#64748b"], .fw-root [style*="color:#94a3b8"] { color:var(--fw-muted) !important; }',
+		'.fw-root.fw-dark [style*="background:#f1f5f9"] { background:var(--fw-pill) !important; color:var(--fw-text2) !important; }',
+		'.fw-root.fw-dark [style*="background:#e2e8f0"] { background:#334155 !important; }',
+		'.fw-root.fw-dark svg text[fill="#0f172a"] { fill:#f1f5f9 !important; }',
+		'.fw-root.fw-dark svg text[fill="#64748b"] { fill:#94a3b8 !important; }',
+		'.fw-root.fw-dark svg path[stroke="#ffffff"] { stroke:#1e293b !important; }',
+		'.fw-root.fw-dark .table, .fw-root.fw-dark .tr, .fw-root.fw-dark .td, .fw-root.fw-dark .th { color:var(--fw-text) !important; border-color:var(--fw-border) !important; background:transparent !important; }',
+		'.fw-root.fw-dark [style*="background:#fff1f2"] { background:rgba(225,29,72,.16) !important; border-color:rgba(225,29,72,.4) !important; }',
+		'.fw-root.fw-dark [style*="background:#fffbeb"] { background:rgba(217,119,6,.16) !important; border-color:rgba(217,119,6,.4) !important; }',
+		'.fw-root.fw-dark [style*="background:#faf5ff"] { background:rgba(147,51,234,.16) !important; border-color:rgba(147,51,234,.4) !important; }',
+		'.fw-root.fw-dark [style*="background:#ecfdf5"] { background:rgba(5,150,105,.16) !important; border-color:rgba(5,150,105,.4) !important; }',
+		'.fw-root.fw-dark [style*="background:#eef2ff"] { background:rgba(99,102,241,.22) !important; color:#c7d2fe !important; }',
+		'.fw-root.fw-dark [style*="background:#f0fdf4"] { background:rgba(22,163,74,.18) !important; border-color:rgba(22,163,74,.4) !important; }',
+		'.fw-root.fw-dark [style*="background:#fef2f2"] { background:rgba(220,38,38,.18) !important; border-color:rgba(220,38,38,.4) !important; }',
+		'.fw-root.fw-dark button[style*="background:#fff"] { background:#0f172a !important; color:#cbd5e1 !important; }',
+		'.fw-root.fw-dark button[style*="background:#eff6ff"] { background:rgba(37,99,235,.28) !important; color:#93c5fd !important; }',
+		'.fw-root.fw-dark button[style*="background:#f5f3ff"] { background:rgba(139,92,246,.28) !important; color:#ddd6fe !important; }',
 		'.fw-root *, .fw-root *::before, .fw-root *::after { box-sizing:border-box; }',
 		'.fw-header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px; }',
 		'.fw-tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }',
@@ -965,10 +1025,22 @@ return view.extend({
 		}));
 		var chkNoDom = E('input', { type: 'checkbox', checked: cfg.strict_no_domain ? 'checked' : null });
 		var chkBt = E('input', { type: 'checkbox', checked: cfg.bt_correlate !== false ? 'checked' : null });
+		var perfInfo = data.perf || {};
+		var selPerf = E('select', { class: 'cbi-input-select', style: 'width:190px;' }, [
+			['auto', '自动硬件适配（推荐）'],
+			['high', '高性能（x86 / ≥1G内存）'],
+			['balanced', '均衡（中端 ARM）'],
+			['lite', '轻量节能（低配/512M路由）']
+		].map(function(x) {
+			var o = E('option', { value: x[0] }, x[1]);
+			if ((cfg.perf_profile || 'auto') === x[0]) o.selected = true;
+			return o;
+		}));
 
 		var secSchedule = E('div', { style: 'background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px;margin-bottom:14px;' }, [
-			E('h4', { style: 'margin:0 0 12px 0;font-size:15px;' }, '长期自动化更新与识别策略'),
+			E('h4', { style: 'margin:0 0 12px 0;font-size:15px;' }, '长期自动化更新与性能/识别策略'),
 			E('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px;font-size:13px;margin-bottom:14px;' }, [
+				E('div', {}, ['性能档位：', selPerf, perfInfo.arch ? E('span', { style: 'font-size:11.5px;color:#64748b;margin-left:6px;' }, '(' + perfInfo.arch + ' · ' + (perfInfo.mem_mb || '?') + 'MB → ' + (perfInfo.profile || 'high') + ')') : '']),
 				E('label', { style: 'display:flex;align-items:center;gap:8px;' }, [chkOnline, '启用定期在线更新上游特征库']),
 				E('div', {}, ['在线更新频率：', selSched]),
 				E('div', {}, ['执行时段：', selHour]),
@@ -981,7 +1053,7 @@ return view.extend({
 				class: 'btn cbi-button cbi-button-apply',
 				click: function() {
 					callSaveCfg(
-						chkNoDom.checked, chkBt.checked, chkOnline.checked, selSched.value,
+						chkNoDom.checked, chkBt.checked, selPerf.value, chkOnline.checked, selSched.value,
 						parseInt(selHour.value, 10) || 4, chkAutoLearn.checked, parseInt(selLearnIv.value, 10) || 10,
 						cfg.keep_snapshots || 10,
 						cfg.upload_rate_kb || 50, cfg.download_rate_kb || 400, cfg.video_rate_kb || 120,
@@ -991,7 +1063,44 @@ return view.extend({
 						self.reloadAll();
 					});
 				}
-			}, '保存自动化更新策略')
+			}, '保存自动化与性能策略')
+		]);
+
+		// 2b. Unidentified Top 15 Flows + 1-Click Classify
+		var unkTop = data.unknown_top || [];
+		var secUnknown = E('div', { style: 'background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px;margin-bottom:14px;' }, [
+			E('h4', { style: 'margin:0 0 8px 0;font-size:15px;' }, '当前未识别流量 Top 15（一键归类入库）'),
+			unkTop.length ? E('div', { class: 'fw-table-wrap' }, [
+				E('table', { class: 'table', style: 'font-size:12.5px;' }, [
+					E('tr', { class: 'tr table-titles' }, [
+						E('th', { class: 'th' }, '目标 IP : 端口'),
+						E('th', { class: 'th' }, '抓到的 Host / UA'),
+						E('th', { class: 'th' }, '流量'),
+						E('th', { class: 'th' }, '一键归类')
+					])
+				].concat(unkTop.map(function(u) {
+					var inApp = E('input', { class: 'cbi-input-text', placeholder: '输入应用名 如 某网盘', style: 'width:150px;' });
+					return E('tr', { class: 'tr' }, [
+						E('td', { class: 'td', style: 'font-family:monospace;' }, u.dst + ':' + u.dport + ' (' + u.proto + ')'),
+						E('td', { class: 'td', style: 'max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, u.host || u.ua || '纯 IP 直连'),
+						E('td', { class: 'td', style: 'font-weight:600;white-space:nowrap;' }, fmtBytes(u.bytes)),
+						E('td', { class: 'td', style: 'white-space:nowrap;' }, E('div', { style: 'display:flex;gap:6px;align-items:center;' }, [
+							inApp,
+							E('button', {
+								class: 'btn cbi-button cbi-button-apply',
+								style: 'padding:2px 10px;font-size:12px;',
+								click: function() {
+									if (!inApp.value.trim()) { ui.addNotification(null, E('p', '请先输入归属应用名'), 'warning'); return; }
+									callClassifyUnknown(u.dst, u.host || '', inApp.value.trim(), '自定义').then(function(r) {
+										ui.addNotification(null, E('p', r.message || ''), r.ok ? 'info' : 'error');
+										self.reloadAll();
+									});
+								}
+							}, '归类')
+						]))
+					]);
+				})))
+			]) : E('div', { style: 'font-size:12.5px;color:#94a3b8;' }, '当前无显著未识别流量，识别状态极佳！')
 		]);
 
 		// 3. PCAP Upload Offline Learner Section
@@ -1191,7 +1300,7 @@ return view.extend({
 			}, ((logsData && logsData.lines && logsData.lines.length) ? logsData.lines.join('\n') : '暂无自动化更新日志'))
 		]);
 
-		return E('div', {}, [secOverview, secSchedule, secPcap, secRules, secSnapsAndLogs]);
+		return E('div', {}, [secOverview, secSchedule, secUnknown, secPcap, secRules, secSnapsAndLogs]);
 	},
 
 	// ==================================================================
@@ -1264,10 +1373,31 @@ return view.extend({
 				E('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;' }, [
 					E('div', { style: 'display:flex;align-items:center;gap:6px;font-weight:700;font-size:13.5px;color:#0f172a;' }, [
 						E('span', {}, (t.device_icon || '🔌') + ' ' + titleTxt),
-						t.device_type ? E('span', { style: 'font-size:11px;font-weight:500;padding:1px 7px;border-radius:999px;background:#eef2ff;color:#4338ca;' }, t.device_type) : ''
+						t.device_type ? E('span', { style: 'font-size:11px;font-weight:500;padding:1px 7px;border-radius:999px;background:#eef2ff;color:#4338ca;' }, t.device_type) : '',
+						(t.limit_mbps && t.limit_mbps > 0) ? E('span', { style: 'font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;background:#fef2f2;color:#b91c1c;' }, '限速 ' + t.limit_mbps + 'M') : ''
 					]),
-					E('span', { style: 'font-size:12px;color:#475569;font-variant-numeric:tabular-nums;' },
-						'时长 ' + fmtDur(t.dur_sec) + ' · ' + fmtBytes(t.total))
+					E('div', { style: 'display:flex;align-items:center;gap:8px;' }, [
+						E('span', { style: 'font-size:12px;color:#475569;font-variant-numeric:tabular-nums;' },
+							'时长 ' + fmtDur(t.dur_sec) + ' · ' + fmtBytes(t.total)),
+						E('button', {
+							type: 'button',
+							class: 'btn cbi-button',
+							style: 'padding:1px 7px;font-size:11px;min-height:0;',
+							click: function(ev) {
+								ev.stopPropagation();
+								var newAlias = prompt('修改设备备注名（留空恢复默认）：', t.name || '');
+								if (newAlias === null) return;
+								var newType = prompt('设备类型（电脑 / 手机 / 平板 / NAS/服务器 / 路由器/AP / 智能家居）：', t.device_type || '终端设备');
+								if (newType === null) return;
+								var newLim = prompt('单设备限速 (Mbps，填 0 为不限速)：', String(t.limit_mbps || 0));
+								if (newLim === null) return;
+								callSaveDeviceOverride(t.mac || t.ip, t.ip, newAlias.trim(), newType.trim(), parseFloat(newLim) || 0).then(function(r) {
+									ui.addNotification(null, E('p', r.message || '已保存'), r.ok ? 'info' : 'error');
+									self.reloadAll();
+								});
+							}
+						}, '备注/限速')
+					])
 				]),
 				E('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:#94a3b8;margin-bottom:6px;flex-wrap:wrap;' }, [
 					t.mac ? E('span', { style: 'font-family:monospace;' }, 'MAC: ' + t.mac.toUpperCase() + (t.vendor ? ' (' + t.vendor + ')' : '')) : E('span', {}, ''),
@@ -1840,7 +1970,83 @@ return view.extend({
 			])
 		]);
 
-		return E('div', {}, [headerBar, nativeSecCard, gatelyPanel, banipPanel, fwCard]);
+		// Native FlowWall Security Monitor Panel (Always visible, with 1-click Unban for auto-banned IPs!)
+		var autoBans = nsec.auto_bans || [];
+		var nEvents = nsec.recent_events || [];
+		var nativeMonitorCard = E('div', { style: 'background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:18px 20px;margin-bottom:16px;' }, [
+			E('div', { style: 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;' }, [
+				E('strong', { style: 'font-size:16px;color:#0f172a;' }, 'FlowWall 原生防线实时监控（蜜罐 · 威胁情报 · SSH暴破 · 异常终端）'),
+				E('span', { style: 'font-size:12px;font-weight:600;color:#059669;' },
+					(ncfg.native_enabled !== false ? '● 原生防线运行中' : '● 原生防线已暂停'))
+			]),
+			E('div', { class: 'fw-sec-cards' }, [
+				['蜜罐诱饵捕获 (24H)', Number(nCounts.honeypot || 0), '#fff1f2', '#fecdd3', '#e11d48'],
+				['威胁情报恶意 IP 集', Number(nsec.threat_count || 0), '#fffbeb', '#fde68a', '#d97706'],
+				['自动封禁恶意 IP', Number(nsec.autoban_count || 0), '#faf5ff', '#e9d5ff', '#9333ea'],
+				['SSH暴破 / 扫描 / 异常', Number(nCounts.ssh_fail || 0) + Number(nCounts.scan || 0) + Number(nCounts.new_device || 0) + Number(nCounts.traffic_spike || 0), '#ecfdf5', '#a7f3d0', '#059669']
+			].map(function(c) {
+				return E('div', { style: 'background:' + c[2] + ';border:1px solid ' + c[3] + ';border-radius:12px;padding:13px 16px;' }, [
+					E('div', { style: 'font-size:12.5px;color:#334155;margin-bottom:5px;' }, c[0]),
+					E('div', { style: 'font-size:25px;font-weight:800;color:' + c[4] + ';font-variant-numeric:tabular-nums;' }, c[1].toLocaleString())
+				]);
+			})),
+			autoBans.length ? E('div', { style: 'margin-bottom:14px;' }, [
+				E('div', { style: 'font-size:13px;font-weight:700;margin-bottom:6px;' }, '当前自动封禁 IP（点击可立即解封）'),
+				E('div', { class: 'fw-table-wrap', style: 'max-height:190px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;' }, [
+					E('table', { class: 'table', style: 'margin:0;font-size:12.5px;' }, [
+						E('tr', { class: 'tr table-titles' }, [
+							E('th', { class: 'th' }, '攻击源 IP'),
+							E('th', { class: 'th' }, '触发原因'),
+							E('th', { class: 'th' }, '封禁时间'),
+							E('th', { class: 'th' }, '操作')
+						])
+					].concat(autoBans.map(function(b) {
+						return E('tr', { class: 'tr' }, [
+							E('td', { class: 'td', style: 'font-family:monospace;font-weight:600;' }, b.ip),
+							E('td', { class: 'td' }, b.reason || '-'),
+							E('td', { class: 'td' }, fmtStamp(b.ts)),
+							E('td', { class: 'td' }, E('button', {
+								class: 'btn cbi-button cbi-button-apply',
+								style: 'padding:1px 9px;font-size:11.5px;',
+								click: function() {
+									callUnbanAutoIp(b.ip).then(function(r) {
+										ui.addNotification(null, E('p', r.message || ''), r.ok ? 'info' : 'error');
+										self.reloadAll();
+									});
+								}
+							}, '解封'))
+						]);
+					})))
+				])
+			]) : '',
+			nEvents.length ? E('div', { class: 'fw-table-wrap', style: 'max-height:220px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;' }, [
+				E('table', { class: 'table', style: 'margin:0;font-size:12.5px;' }, [
+					E('tr', { class: 'tr table-titles' }, [
+						E('th', { class: 'th' }, '时间'),
+						E('th', { class: 'th' }, '类型'),
+						E('th', { class: 'th' }, '来源 IP'),
+						E('th', { class: 'th' }, '端口 / 通道'),
+						E('th', { class: 'th' }, '事件详情')
+					])
+				].concat(nEvents.slice(0, 40).map(function(ev) {
+					return E('tr', { class: 'tr' }, [
+						E('td', { class: 'td', style: 'white-space:nowrap;' }, fmtStamp(ev.ts)),
+						E('td', { class: 'td' }, ev.kind || '-'),
+						E('td', { class: 'td', style: 'font-family:monospace;font-weight:600;' }, ev.ip || '-'),
+						E('td', { class: 'td', style: 'font-family:monospace;' }, ev.port || '-'),
+						E('td', { class: 'td' }, ev.detail || '-')
+					]);
+				})))
+			]) : E('div', { style: 'font-size:12.5px;color:#94a3b8;' }, '近 24 小时暂无原生安全告警事件')
+		]);
+
+		var showLegacyGately = sec.gately && (sec.gately.active || ((sec.gately.recent && sec.gately.recent.all && sec.gately.recent.all.length) > 0));
+		var showLegacyBanip = sec.banip && (sec.banip.active || ((sec.banip.recent && sec.banip.recent.k2 && sec.banip.recent.k2.length) > 0));
+		var fwBlocks = [headerBar, nativeSecCard, nativeMonitorCard];
+		if (showLegacyGately) fwBlocks.push(gatelyPanel);
+		if (showLegacyBanip) fwBlocks.push(banipPanel);
+		fwBlocks.push(fwCard);
+		return E('div', {}, fwBlocks);
 	},
 
 	reloadAll: function() {
@@ -1921,8 +2127,9 @@ return view.extend({
 			return Promise.resolve();
 		}, 8);
 
-		// 毫秒级刷新（350ms）：仅局部更新「活跃应用」图标条与「实时」识别率，不重绘整页
+		// 动态刷新间隔：高性能路由 350ms，低配节能档自动放宽至 3000ms
 		if (self._msTimer) clearInterval(self._msTimer);
+		var liveMs = Math.max(300, Number((this.lastData.perf && this.lastData.perf.ui_live_ms) || 350));
 		var liveBusy = false;
 		self._msTimer = setInterval(function() {
 			if (document.hidden || liveBusy || self.activeTab !== 'overview') return;
@@ -1942,9 +2149,10 @@ return view.extend({
 					if (self._kpiTotSub) self._kpiTotSub.textContent = '最近 15 秒实时采样 ' + fmtBytes(lv.live_recog.total_bytes || 0);
 				}
 			}).catch(function() {}).then(function() { liveBusy = false; });
-		}, 350);
+		}, liveMs);
 
-		return E('div', { class: 'cbi-map fw-root' }, [
+		var isDark = detectDarkMode();
+		return E('div', { class: 'cbi-map fw-root' + (isDark ? ' fw-dark' : '') }, [
 			E('div', { class: 'fw-header' }, [
 				E('h2', { style: 'margin:0;' }, '流控防火墙 · FlowWall'),
 				E('span', {

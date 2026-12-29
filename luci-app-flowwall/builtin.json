@@ -187,11 +187,32 @@
       "id": "hongguo",
       "name": "红果短剧",
       "category": "video",
-      "priority": 152,
+      "priority": 170,
       "signatures": [
         {"type": "payload_ascii", "value": "qznovelvod"},
         {"type": "domain", "value": "hongguoduanju.com"},
-        {"type": "domain", "value": "qznovelvod.com"}
+        {"type": "domain", "value": "qznovelvod.com"},
+        {"type": "domain", "value": "fqnovelvod.com"},
+        {"type": "domain", "value": "novelfm.com"},
+        {"type": "domain_glob", "value": "*hongguo*.douyinvod.com"},
+        {"type": "domain_glob", "value": "*dragon*.douyinvod.com"},
+        {"type": "domain_glob", "value": "*novel*.douyinvod.com"},
+        {"type": "domain_glob", "value": "*qznovel*"}
+      ]
+    },
+    {
+      "id": "qishui_music",
+      "name": "汽水音乐",
+      "category": "video",
+      "priority": 172,
+      "signatures": [
+        {"type": "domain", "value": "qishui.douyin.com"},
+        {"type": "domain", "value": "luna.douyin.com"},
+        {"type": "domain", "value": "music.douyin.com"},
+        {"type": "domain_glob", "value": "*-luna*.douyinvod.com"},
+        {"type": "domain_glob", "value": "*-luna*.douyinpic.com"},
+        {"type": "domain_glob", "value": "*-luna*.byteimg.com"},
+        {"type": "domain_glob", "value": "*luna*.pstatp.com"}
       ]
     },
     {
