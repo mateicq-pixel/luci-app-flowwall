@@ -17,6 +17,27 @@
 
 ---
 
+## [v2.3.0-1] - 2026-12-30
+
+### ✨ 新增 (Added)
+- **企业级加密流量 DPI 四件套升级（借鉴 nDPI 5.0 / Cisco Mercury / 深信服 / 华为 / Palo Alto）**：
+  - **nDPI 5.0 统一指纹 + 被动 TLS 服务端证书提取**（`l7_inspector.py`、`sniffer.py`、`sigdb.py`、`voter.py`）：标准 FoxIO `JA4`（TCP `t...` / QUIC `q...` 双支持）+ 旁路被动解析服务端证书 SHA-1 与 SAN 域名（纯 Python 零 OpenSSL 依赖，DoH/无 DNS 也能识别）+ TCP 栈指纹（TTL/Window）。
+  - **Cisco Mercury 目标上下文复合指纹 `ja4_ctx`**（`sigdb.py`、`voter.py`、`daemon.py`）：支持 `(JA4 + 目标 /24 或 /16 网段)` 联合匹配与高纯度自学习，彻底解决共享 CDN 上同厂多应用仅靠 IP/域名无法区分的难题。
+  - **深信服 / 华为 / 飞塔同款 SPLT 包长序列引擎**（`l7_inspector.py`、`sniffer.py`、`voter.py`）：记录每条加密流前 16 个包的带方向载荷包长与到达间隔（IAT），毫秒级识别纯加密实时通话（`realtime_rtc`）、高频游戏小包（`game_udp`）、无损音频流、视频流与大文件下载。
+  - **65 款主流国内外应用开箱即用通用七层特征库**（`builtin.json`）：内置微信 MMTLS 字节偏移、QQ OICQ、SMB2/3、MQTT、RTSP、OpenVPN、Tailscale、Emby/Jellyfin、RDP、钉钉、企业微信、哔哩哔哩、快手、小红书、爱奇艺、腾讯视频、优酷、网易云音乐、QQ音乐、酷狗、Spotify、YouTube、Netflix、百度网盘、阿里云盘、夸克、迅雷、淘宝、京东、拼多多、支付宝、美团、Discord、Zoom、WhatsApp、原神、王者荣耀、暴雪战网、Minecraft、华为应用市场、华为音乐等跨设备通用七层特征（AC 字节魔数 / HTTP UA / 专属端口 / 行为画像）。
+- **华为音乐内置特征与专属图标**（`builtin.json`、`icons.js`）：新增 `huawei_music`（优先级 `170`，高于通用华为云），覆盖 `music.hicloud.com`、`himusic.hicloud.com`、`tingmall.com`、`music.dbankcloud.cn`、`music.dbankcdn.cn`、`*music*.hicloud.com`、`*audio*.dbankcdn.cn` 及 `HiMusic/`、`HuaweiMusic/`、`com.huawei.music`、`com.android.mediacenter` User-Agent；同步将 `cdnhwc1/3.com`、`dbankcdn.cn/com` 加入共享 CDN 防串台保护。
+
+### ⚡ 优化 (Improved)
+- **Palo Alto App-ID 同款七层握手直提与 DNS 反查拆层**（`voter.py`）：调高 `http_ua / tls_ja4 / tls_cert / tls_ja3 / l7_proto` 归属权重，并将从实时 TLS ClientHello / QUIC Initial 报文里直接解出的握手特征独立于 `dnsmasq` DNS 缓存反查（`domain_opt`），大幅提升跨设备通用纯特征识别率；同步修复 `ua_ac` 大小写敏感导致混写 `User-Agent` 漏匹配的问题。
+- **完全原生跟随路由器 LuCI 主题（支持亮/暗实时无刷新切换）**（`index.js`）：
+  - 直接绑定 Vantage（`--card-bg-color / --text / --text-2 / --border-color`）、OpenWrt Bootstrap（`--background-color-high / --text-color-highest / --border-color-medium`）及 Argon/Material/FastNet/iStore 主题变量，新增 `MutationObserver` 实时监听主题切换按钮实现无刷新同步变色。
+  - 修复暗色主题下 KPI 大数字、悬停弹窗、模态框与状态徽章对比度问题，SVG 饼图中心文字自动跟随 `currentColor`；前端指纹标签统一更新为 **TLS JA4 / 证书 / ALPN 指纹**。
+- **彻底根治「番茄小说」抢占字节系其他应用（抖音 / 红果短剧 / 豆包 / 飞书）流量**（`daemon.py`、`learner.py`、特征库清理）：
+  - 将字节全系共用穿山甲广告与埋点域（`zijieapi.com`、`pglstatp-toutiao.com`）纳入共享 CDN 保护名单，禁止 `ja4_ctx` 在共享 CDN 网段上学习归属。
+  - 清理 `番茄小说` 规则中混入的 7 条字节全系通用广告域名（`ads3/5-normal*.zijieapi.com`、`p3/6/9-ad-sign.byteimg.com`）及误学的 `42.236.83.0/24` 上下文指纹。
+
+---
+
 ## [v2.2.0-1] - 2026-12-29
 
 ### ✨ 新增 (Added)
