@@ -84,7 +84,8 @@ NON_DOMAIN_LAYERS = {
 # 通用 CDN 域名：所有字节系 App（抖音/红果短剧/汽水音乐/番茄小说/豆包）共用，
 # 绝不将此类共享边缘 CDN 的 IP 固着到单个应用，防止 A→B 跨应用串台！
 GENERIC_CDN_SUFFIXES = (
-    "cdnbuild.net", "cdnhwc2.com", "dsa.cdnbuild.net", "pstatp.com", "byteimg.com",
+    "cdnbuild.net", "cdnhwc1.com", "cdnhwc2.com", "cdnhwc3.com", "dbankcdn.cn", "dbankcdn.com",
+    "dsa.cdnbuild.net", "pstatp.com", "byteimg.com", "zijieapi.com", "pglstatp-toutiao.com",
     "bytedns1.com", "bytecdntp.com", "douyinvod.com", "douyinstatic.com", "douyinpic.com",
     "snssdk.com", "fqnovel.com", "fqnovelpic.com",
 )
@@ -192,6 +193,8 @@ class FlowWallDaemon:
         self._l7_cache: Dict[FlowKey, Tuple[Any, float]] = {}
         self._sniffer: Optional[L7Sniffer] = None
         self._ja3_votes: Dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+        self._ja4_votes: Dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+        self._ja4_ctx_votes: Dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
         self._ja3_owner: Dict[str, str] = {}
         self._ja3_learn_ts: float = 0.0
         self._dev_specific_app: Dict[str, Tuple[str, str, float]] = {}
@@ -446,7 +449,7 @@ class FlowWallDaemon:
         """把高纯度专属 JA3 指纹写入 l7fp_learned.json，并自动剔除跨应用共享 JA3（防止 A→B 劫持）。"""
         if now - self._ja3_learn_ts < 120.0:
             return
-        if not self._ja3_votes:
+        if not self._ja3_votes and not self._ja4_votes and not self._ja4_ctx_votes:
             return
         self._ja3_learn_ts = now
         path = self.sigdb.l7fp_learned_path
@@ -527,9 +530,59 @@ class FlowWallDaemon:
             by_ja3[jh_low] = [ent]
             changed = True
 
+        # Also learn high-purity JA4 and Cisco-Mercury-style JA4+Destination-Context (ja4_ctx)
+        shared_ja4s = set(str(x).lower() for x in (doc.get("shared_ja4s") or []) if x)
+        existing_j4 = set()
+        for a in doc["apps"]:
+            for sig in (a.get("signatures") or []):
+                if isinstance(sig, dict) and sig.get("type") in ("ja4", "ja4_ctx"):
+                    existing_j4.add((sig.get("type"), str(sig.get("value", "")).lower()))
+
+        for stype, pool, min_votes in (("ja4", self._ja4_votes, 8), ("ja4_ctx", self._ja4_ctx_votes, 6)):
+            for fp_key, votes in sorted(pool.items(), key=lambda kv: -sum(kv[1].values()))[:300]:
+                fp_low = fp_key.lower()
+                total = sum(votes.values())
+                if total < 4:
+                    continue
+                name, cnt = votes.most_common(1)[0]
+                purity = cnt * 100.0 / total
+                distinct_spec = [ap for ap, vc in votes.items() if ap not in AGGREGATE_CDN_APPS and vc >= 2]
+                if len(distinct_spec) >= 2 and (purity < 92.0 or votes.most_common(2)[1][1] >= 3):
+                    shared_ja4s.add(fp_low)
+                    for a in list(doc["apps"]):
+                        before = len(a.get("signatures") or [])
+                        a["signatures"] = [
+                            s for s in (a.get("signatures") or [])
+                            if not (isinstance(s, dict) and s.get("type") == stype and str(s.get("value", "")).lower() == fp_low)
+                        ]
+                        if len(a["signatures"]) != before:
+                            changed = True
+                    continue
+                if fp_low in shared_ja4s or total < min_votes or purity < 95.0 or name in AGGREGATE_CDN_APPS:
+                    continue
+                if (stype, fp_low) in existing_j4:
+                    continue
+                info = None
+                for aid, a in eng.apps.items():
+                    if a.get("name") == name:
+                        info = (aid, a.get("category") or "auto_learned", a.get("category_name") or "自学习特征")
+                        break
+                if not info:
+                    continue
+                aid, cid, cname = info
+                doc["categories"][cid] = cname
+                ent = next((a for a in doc["apps"] if a.get("id") == aid), None)
+                if ent is None:
+                    ent = {"id": aid, "name": name, "category": cid, "priority": 108, "signatures": []}
+                    doc["apps"].append(ent)
+                ent.setdefault("signatures", []).append({"type": stype, "value": fp_low})
+                existing_j4.add((stype, fp_low))
+                changed = True
+
         if changed:
             doc["apps"] = [a for a in doc["apps"] if a.get("signatures")]
             doc["shared_ja3s"] = sorted(shared_ja3s)[-2000:]
+            doc["shared_ja4s"] = sorted(shared_ja4s)[-2000:]
             tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(doc, f, ensure_ascii=False, indent=2)
@@ -539,6 +592,8 @@ class FlowWallDaemon:
             except Exception:
                 pass
         self._ja3_votes.clear()
+        self._ja4_votes.clear()
+        self._ja4_ctx_votes.clear()
 
     @staticmethod
     def _detect_router_network() -> Tuple[str, Optional[ipaddress.IPv4Network], str]:
@@ -792,14 +847,22 @@ class FlowWallDaemon:
             # JA3/ALPN/UA 指纹反哺：只让**域名层确认**的具体应用给 TLS 指纹投票。
             # 用 IP/端口/协议层命中就投票会把通用客户端指纹（如 NAS 的 0149f47e…）
             # 学成小应用（动态DNS），抢走整台设备的 TLS 流量。
-            if meta_obj is not None and app not in ("未识别",):
-                jh = getattr(meta_obj, "ja3_hash", "") or ""
-                if jh and layer == "domain_opt":
-                    self._ja3_votes[jh][app] += max(1, min(20, (du + dd) // 4096 + 1))
-
             # 同设备具体应用记忆 + 实时专属服务端 IP (/32) 固着与冲突免疫
             low_host = (nhost or "").lower()
             is_generic_cdn = any(low_host.endswith(sfx) or ("." + sfx) in low_host for sfx in GENERIC_CDN_SUFFIXES)
+
+            if meta_obj is not None and app not in ("未识别",) and app not in AGGREGATE_CDN_APPS:
+                w_vote = max(1, min(20, (du + dd) // 4096 + 1))
+                jh = getattr(meta_obj, "ja3_hash", "") or ""
+                j4 = getattr(meta_obj, "ja4_fp", "") or ""
+                if jh and layer in ("domain_opt", "tls_ja3"):
+                    self._ja3_votes[jh][app] += w_vote
+                if j4 and layer in ("domain_opt", "tls_ja3"):
+                    self._ja4_votes[j4][app] += w_vote
+                    if not is_generic_cdn and real_dst and "." in real_dst and ":" not in real_dst:
+                        _p = real_dst.split(".")
+                        if len(_p) == 4:
+                            self._ja4_ctx_votes[f"{j4}@{_p[0]}.{_p[1]}.{_p[2]}.0/24"][app] += w_vote
             if app != "未识别" and not is_generic_cdn:
                 self._dev_specific_app[src] = (app, cat, now)
                 _dr = self._dev_app_recent.setdefault(src, {})

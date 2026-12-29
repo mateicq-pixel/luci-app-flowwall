@@ -24,30 +24,32 @@ ENGINE_WEIGHTS: Dict[str, float] = {
     "payload_ac": 1.0,
     "payload_regex": 1.0,
     "port": 0.95,
-    "domain_opt": 0.90,
-    "sni": 0.90,
-    "http_ua": 0.80,
-    "tls_ja3": 0.70,
-    "tls_ja4": 0.75,
-    "l7_proto": 0.65,
-    "ip_cidr": 0.55,
-    "tls_alpn": 0.50,
-    "flow_profile": 0.50,
+    "http_ua": 0.92,
+    "tls_ja4": 0.90,
+    "tls_cert": 0.88,
+    "tls_ja3": 0.85,
+    "sni": 0.85,
+    "l7_proto": 0.82,
+    "domain_opt": 0.78,
+    "ip_cidr": 0.60,
+    "tls_alpn": 0.55,
+    "flow_profile": 0.52,
 }
 
 ENGINE_CONF: Dict[str, float] = {
     "payload_ac": 0.95,
     "payload_regex": 0.90,
     "port": 0.92,
-    "domain_opt": 0.90,
-    "sni": 0.90,
-    "http_ua": 0.80,
-    "tls_ja3": 0.70,
-    "tls_ja4": 0.75,
-    "l7_proto": 0.65,
-    "ip_cidr": 0.55,
+    "http_ua": 0.90,
+    "tls_ja4": 0.88,
+    "tls_cert": 0.88,
+    "tls_ja3": 0.82,
+    "sni": 0.88,
+    "l7_proto": 0.80,
+    "domain_opt": 0.85,
+    "ip_cidr": 0.58,
     "tls_alpn": 0.50,
-    "flow_profile": 0.45,
+    "flow_profile": 0.50,
 }
 
 WINNER_MARGIN = 1.35
@@ -97,16 +99,42 @@ def run_engines(
                 out.append(_verdict("payload_regex", aid, 0.90, "regex"))
                 break
 
-    # 2) TLS / HTTP header fingerprints
+    # 2) TLS / QUIC / Certificate / HTTP header fingerprints (nDPI 5.0 + Cisco Mercury)
+    if meta.ja4_fp:
+        j4_low = meta.ja4_fp.lower()
+        # 2a) Cisco Mercury destination-context composite fingerprint: (JA4 + dst /24 or /16)
+        ctx_hit = None
+        if dst_ip and "." in dst_ip and ":" not in dst_ip:
+            parts = dst_ip.split(".")
+            if len(parts) == 4:
+                p24 = f"{parts[0]}.{parts[1]}.{parts[2]}.0/24"
+                p16 = f"{parts[0]}.{parts[1]}.0.0/16"
+                ctx_hit = eng.ja4_ctx_map.get((j4_low, p24)) or eng.ja4_ctx_map.get((j4_low, p16))
+        if ctx_hit:
+            out.append(_verdict("tls_ja4", ctx_hit, 1.0, j4_low[:16] + "@ctx"))
+        elif j4_low in eng.ja4_map:
+            out.append(_verdict("tls_ja4", eng.ja4_map[j4_low], 1.0, j4_low[:16]))
+        else:
+            for pref, aid in eng.ja4_prefix_map:
+                if j4_low.startswith(pref):
+                    out.append(_verdict("tls_ja4", aid, 0.95, j4_low[:16]))
+                    break
     if meta.ja3_hash and meta.ja3_hash in eng.ja3_map:
         out.append(_verdict("tls_ja3", eng.ja3_map[meta.ja3_hash], 1.0, meta.ja3_hash[:12]))
-    if meta.ja4_fp:
-        for pref, aid in eng.ja4_prefix_map:
-            if meta.ja4_fp.startswith(pref):
-                out.append(_verdict("tls_ja4", aid, 1.0, meta.ja4_fp[:16]))
-                break
+    # 2b) nDPI 5.0 Passive TLS Server Certificate (SHA-1 & SANs, zero DNS required!)
+    cert_sha1 = getattr(meta, "cert_sha1", "") or ""
+    if cert_sha1 and cert_sha1.lower() in eng.cert_sha1_map:
+        out.append(_verdict("tls_cert", eng.cert_sha1_map[cert_sha1.lower()], 1.0, cert_sha1[:12]))
+    elif not strict_no_domain and getattr(meta, "cert_sans", ()):
+        for san in meta.cert_sans:
+            aid_c = eng.domains.lookup(san)
+            if aid_c:
+                c_info = eng.apps.get(aid_c)
+                if c_info and c_info.get("name") not in UMBRELLA_APPS:
+                    out.append(_verdict("tls_cert", aid_c, 0.92, san))
+                    break
     if meta.user_agent:
-        ua_hit = eng.ua_ac.search_best(meta.user_agent.encode("utf-8"))
+        ua_hit = eng.ua_ac.search_best(meta.user_agent.lower().encode("utf-8"))
         if ua_hit:
             out.append(_verdict("http_ua", ua_hit[0], 1.0, meta.user_agent[:32]))
     if meta.alpn and meta.alpn.lower() in eng.alpn_map:
@@ -124,7 +152,12 @@ def run_engines(
                 out.append(_verdict("l7_proto", aid, 1.0, cand_proto))
                 break
 
-    # 4) Behavioural flow profile
+    # 4) Behavioural flow profile + SPLT encrypted-packet-sequence classifier
+    splt_cls = getattr(meta, "splt_class", "") or ""
+    if splt_cls == "realtime_rtc" and "webrtc_call" in eng.apps:
+        out.append(_verdict("flow_profile", "webrtc_call", 0.90, "splt:realtime_rtc"))
+    elif splt_cls == "game_udp" and "realtime_game" in eng.apps:
+        out.append(_verdict("flow_profile", "realtime_game", 0.88, "splt:game_udp"))
     if flow_stats and eng.flow_profiles:
         for prof in eng.flow_profiles:
             try:
@@ -157,18 +190,19 @@ def run_engines(
         if cidr_hit:
             out.append(_verdict("ip_cidr", cidr_hit[0], 1.0, dst_ip))
 
-    # 7) Domain / SNI (single deduplicated vote — never double-count same host/app!)
+    # 7) Packet-extracted TLS/QUIC SNI (L7 handshake) vs DNS-cache domain_opt (deduplicated!)
     if not strict_no_domain:
         sni = (getattr(meta, "sni_hint", "") or "").strip().lower().rstrip(".")
-        cand_host = (host_hint or sni).strip().lower().rstrip(".")
-        if cand_host and "." in cand_host and not cand_host.replace(".", "").isdigit():
-            aid = eng.domains.lookup(cand_host)
-            if aid:
-                out.append(_verdict("domain_opt", aid, 1.0, cand_host))
-        elif sni and "." in sni and not sni.replace(".", "").isdigit():
-            aid = eng.domains.lookup(sni)
-            if aid:
-                out.append(_verdict("sni", aid, 1.0, sni))
+        h_dns = (host_hint or "").strip().lower().rstrip(".")
+        if sni and "." in sni and not sni.replace(".", "").isdigit():
+            aid_s = eng.domains.lookup(sni)
+            if aid_s:
+                # Extracted directly from live TLS ClientHello / QUIC Initial packet (zero DNS needed!)
+                out.append(_verdict("sni", aid_s, 1.0, sni))
+        elif h_dns and "." in h_dns and not h_dns.replace(".", "").isdigit():
+            aid_d = eng.domains.lookup(h_dns)
+            if aid_d:
+                out.append(_verdict("domain_opt", aid_d, 1.0, h_dns))
 
     return out
 
@@ -219,9 +253,15 @@ def identify_voted(sdb: Any, **kwargs: Any) -> Tuple[str, str, str]:
             contrib *= 0.35
         scores[nm] = scores.get(nm, 0.0) + contrib
         app_cat[nm] = ct
-        # Prefer attributing to a non-domain layer if both non-domain and domain agreed on the winner!
-        lay = "domain_opt" if v["engine"] in ("domain_opt", "sni") else v["engine"]
-        lay_rank = contrib + (0.25 if lay != "domain_opt" else 0.0)
+        # Normalize L7 TLS/Cert/SNI handshake engines to 'tls_ja3' (TLS 握手/指纹特征),
+        # while pure dnsmasq DNS lookups remain 'domain_opt' (域名辅助).
+        if v["engine"] in ("tls_ja4", "tls_ja3", "tls_cert", "tls_alpn", "sni"):
+            lay = "tls_ja3"
+        elif v["engine"] == "domain_opt":
+            lay = "domain_opt"
+        else:
+            lay = v["engine"]
+        lay_rank = contrib + (0.45 if lay != "domain_opt" else 0.0)
         prev = app_best_layer.get(nm)
         if prev is None or lay_rank > prev[0]:
             app_best_layer[nm] = (lay_rank, lay)

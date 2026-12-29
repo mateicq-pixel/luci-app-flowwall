@@ -18,7 +18,7 @@ import threading
 import time
 from typing import Any, Dict, Tuple
 
-from .l7_inspector import L7PacketMeta, inspect_l7_payload
+from .l7_inspector import L7PacketMeta, classify_splt, inspect_l7_payload, parse_tls_server_cert
 
 ETH_P_ALL = 0x0003
 MAX_PAYLOAD = 1536
@@ -136,22 +136,83 @@ class L7Sniffer(threading.Thread):
         payload = bytes(data[poff : min(end, poff + MAX_PAYLOAD)])
         if not payload:
             return
+        plen_real = end - poff
+        now = time.time()
 
         key = (src, dst, sport, dport, proto)
+        rkey = (dst, src, dport, sport, proto)
         prev = self.store.get(key)
+        rprev = self.store.get(rkey)
+
+        # Server -> Client direction of an already tracked flow:
+        # 1) Passively extract TLS Server Certificate (SHA-1 + SANs, nDPI 5.0 Unified FP)
+        # 2) Record negative payload length into SPLT sequence (first 16 packets)
+        if prev is None and rprev is not None:
+            rmeta = rprev[0]
+            if proto == "tcp" and not rmeta.cert_sha1 and payload[0] == 0x16:
+                csha, csans = parse_tls_server_cert(payload)
+                if csha:
+                    rmeta.cert_sha1 = csha
+                    if csans:
+                        rmeta.cert_sans = csans
+            if len(rmeta.splt_lens) < 16:
+                if rmeta.splt_last_ts > 0:
+                    rmeta.splt_iats.append(min(60000, max(0, int((now - rmeta.splt_last_ts) * 1000))))
+                rmeta.splt_last_ts = now
+                rmeta.splt_lens.append(-plen_real)
+                if len(rmeta.splt_lens) >= 8 and not rmeta.splt_class:
+                    rmeta.splt_class = classify_splt(rmeta.splt_lens, rmeta.splt_iats, proto)
+            self.store[rkey] = (rmeta, now)
+            return
+
         if prev is not None and prev[0].l7_proto:
-            return  # already fingerprinted this flow
+            # Already fingerprinted client->server: still append SPLT up to 16 packets
+            pmeta = prev[0]
+            if len(pmeta.splt_lens) < 16:
+                if pmeta.splt_last_ts > 0:
+                    pmeta.splt_iats.append(min(60000, max(0, int((now - pmeta.splt_last_ts) * 1000))))
+                pmeta.splt_last_ts = now
+                pmeta.splt_lens.append(plen_real)
+                if len(pmeta.splt_lens) >= 8 and not pmeta.splt_class:
+                    pmeta.splt_class = classify_splt(pmeta.splt_lens, pmeta.splt_iats, proto)
+                self.store[key] = (pmeta, now)
+            return
 
         meta = inspect_l7_payload(proto, payload)
         if not (meta.l7_proto or meta.ja3_hash or meta.ja4_fp or meta.alpn or meta.sni_hint or meta.user_agent):
+            # Even if first packet has no L7 header (e.g. mid-stream or encrypted UDP),
+            # start a lightweight SPLT tracker so encrypted flows can still be classified!
+            if prev is None:
+                meta = L7PacketMeta(splt_lens=[plen_real], splt_last_ts=now)
+                self.store[key] = (meta, now)
+            else:
+                pmeta = prev[0]
+                if len(pmeta.splt_lens) < 16:
+                    if pmeta.splt_last_ts > 0:
+                        pmeta.splt_iats.append(min(60000, max(0, int((now - pmeta.splt_last_ts) * 1000))))
+                    pmeta.splt_last_ts = now
+                    pmeta.splt_lens.append(plen_real)
+                    if len(pmeta.splt_lens) >= 8 and not pmeta.splt_class:
+                        pmeta.splt_class = classify_splt(pmeta.splt_lens, pmeta.splt_iats, proto)
+                    self.store[key] = (pmeta, now)
             return
 
-        now = time.time()
+        # Capture L4 TCP stack fingerprint (ttl_bucket:window_size) for nDPI 5.0 Unified FP
+        if proto == "tcp" and etype == 0x0800 and n >= l4 + 16:
+            ttl = data[off + 8]
+            ttl_b = 64 if ttl <= 64 else (128 if ttl <= 128 else 255)
+            win = struct.unpack_from("!H", data, l4 + 14)[0]
+            meta.tcp_fp = f"{ttl_b}:{win}"
+        meta.splt_lens = [plen_real]
+        meta.splt_last_ts = now
+
         # keep the richer of old/new meta (e.g. QUIC then HTTP on same 5-tuple)
         if prev is not None:
             old = prev[0]
             if not meta.sni_hint and old.sni_hint:
                 meta.sni_hint = old.sni_hint
+            if old.splt_lens:
+                meta.splt_lens = (old.splt_lens + [plen_real])[:16]
         self.store[key] = (meta, now)
         self.metas += 1
         if len(self.store) > self.max_flows or now - self._last_prune > 30.0:

@@ -41,7 +41,8 @@ SHARED_INFRA_KEYWORDS = (
 # Generic shared-CDN host suffixes: many unrelated apps share these IPs, so pinning them
 # to a single app (/32 CIDR) hijacks traffic from every other app on the same CDN.
 CDN_HOST_KEYWORDS = (
-    "cdnbuild.net", "cdnhwc2.com", "queniubg.com", "queniuck.com", "queniuuf.com",
+    "cdnbuild.net", "cdnhwc1.com", "cdnhwc2.com", "cdnhwc3.com", "dbankcdn.cn", "dbankcdn.com",
+    "queniubg.com", "queniuck.com", "queniuuf.com", "zijieapi.com", "pglstatp-toutiao.com",
     "ctlcdn.cn", "douyinvod.com", "douyinpic.com", "bytedns1.com", "pstatp.com",
     "byteimg.com", "snssdk.com", "bytecdntp.com", "byteimgfvs.com", "douyincdn.com",
 )

@@ -67,6 +67,9 @@ class CompiledEngine:
         self.domains = ReversedDomainTrie()
         self.l7_map: Dict[str, str] = {}                # lower l7 proto -> app_id
         self.ja3_map: Dict[str, str] = {}               # ja3 md5 -> app_id
+        self.ja4_map: Dict[str, str] = {}               # exact ja4 -> app_id
+        self.ja4_ctx_map: Dict[Tuple[str, str], str] = {}  # (ja4, dst_prefix) -> app_id (Cisco Mercury style)
+        self.cert_sha1_map: Dict[str, str] = {}         # passive TLS server cert sha1 -> app_id (nDPI 5.0)
         self.ja4_prefix_map: List[Tuple[str, str]] = [] # (ja4_prefix, app_id)
         self.alpn_map: Dict[str, str] = {}              # lower alpn -> app_id
         self.ua_ac = AhoCorasickAutomaton()             # HTTP User-Agent AC automaton
@@ -247,7 +250,7 @@ class SignatureDatabase:
                         eng.total_signatures += 1
                         eng.apps[app_id]["sig_count"] += 1
                 elif stype == "user_agent":
-                    raw = sval.encode("utf-8")
+                    raw = sval.lower().encode("utf-8")
                     eng.ua_ac.add_pattern(raw, app_id, sprio)
                     eng.sig_breakdown["user_agent"] += 1
                     eng.total_signatures += 1
@@ -265,6 +268,22 @@ class SignatureDatabase:
                 elif stype == "ja3":
                     eng.ja3_map[sval.lower()] = app_id
                     eng.sig_breakdown["ja3"] += 1
+                    eng.total_signatures += 1
+                    eng.apps[app_id]["sig_count"] += 1
+                elif stype == "ja4":
+                    eng.ja4_map[sval.lower()] = app_id
+                    eng.sig_breakdown["ja4"] += 1
+                    eng.total_signatures += 1
+                    eng.apps[app_id]["sig_count"] += 1
+                elif stype == "ja4_ctx" and "@" in sval:
+                    j4_p, dst_p = sval.lower().split("@", 1)
+                    eng.ja4_ctx_map[(j4_p.strip(), dst_p.strip())] = app_id
+                    eng.sig_breakdown["ja4"] += 1
+                    eng.total_signatures += 1
+                    eng.apps[app_id]["sig_count"] += 1
+                elif stype == "cert_sha1":
+                    eng.cert_sha1_map[sval.lower()] = app_id
+                    eng.sig_breakdown["cert_sha1"] += 1
                     eng.total_signatures += 1
                     eng.apps[app_id]["sig_count"] += 1
                 elif stype == "ja4_prefix":
@@ -483,7 +502,7 @@ class SignatureDatabase:
                     if res:
                         return _refine_umbrella(res)
         if meta.user_agent:
-            ua_hit = eng.ua_ac.search_best(meta.user_agent.encode("utf-8"))
+            ua_hit = eng.ua_ac.search_best(meta.user_agent.lower().encode("utf-8"))
             if ua_hit:
                 res = _resolve(ua_hit[0], "http_ua")
                 if res:

@@ -32,17 +32,24 @@ GREASE_VALUES: Set[int] = {
 
 @dataclasses.dataclass
 class L7PacketMeta:
-    l7_proto: str = ""             # e.g. 'BitTorrent', 'STUN', 'WireGuard', 'SSH', 'HTTP', 'TLS', 'QUIC'
+    l7_proto: str = ""             # e.g. 'BitTorrent', 'STUN', 'WireGuard', 'SSH', 'HTTP', 'TLS', 'QUIC', 'wechat'
     ja3_hash: str = ""             # 32-char MD5 JA3 fingerprint
-    ja4_fp: str = ""               # Compact JA4-style readable fingerprint
+    ja4_fp: str = ""               # Standard FoxIO JA4 fingerprint (t... for TCP, q... for QUIC)
     alpn: str = ""                 # e.g. 'h2', 'h3', 'webrtc', 'mqtt', 'apns-security-v3'
     http_method: str = ""          # GET, POST, PUT, CONNECT...
     http_ctype: str = ""           # Content-Type e.g. video/mp4, application/grpc
     user_agent: str = ""           # HTTP User-Agent
-    sni_hint: str = ""             # Optional SNI / Host (ignored when strict_no_domain=True)
+    sni_hint: str = ""             # TLS ClientHello SNI / HTTP Host (L7 packet-extracted)
+    cert_sha1: str = ""            # Passive TLS Server Certificate SHA-1 (nDPI 5.0 Unified FP)
+    cert_sans: Tuple[str, ...] = ()  # Passive TLS Server Certificate SAN / CN hostnames
+    tcp_fp: str = ""               # L4 TCP stack fingerprint (ttl_bucket:win)
+    splt_lens: List[int] = dataclasses.field(default_factory=list)   # Signed first-16 payload lengths (+up, -down)
+    splt_iats: List[int] = dataclasses.field(default_factory=list)   # First-16 inter-arrival times (ms)
+    splt_last_ts: float = 0.0
+    splt_class: str = ""           # SPLT encrypted traffic class (realtime_rtc/game_udp/video_stream/bulk_download/lossless_audio)
 
 
-def parse_tls_client_hello(payload: bytes) -> Optional[L7PacketMeta]:
+def parse_tls_client_hello(payload: bytes, transport: str = "t") -> Optional[L7PacketMeta]:
     """Parse a TLS record containing ClientHello on ANY port."""
     if len(payload) < 43:
         return None
@@ -157,15 +164,111 @@ def parse_tls_client_hello(payload: bytes) -> Optional[L7PacketMeta]:
     alpn_tag = (alpn_first[0] + alpn_first[-1]).lower() if len(alpn_first) >= 2 else "00"
     cs_hash = hashlib.sha256(",".join(f"{x:04x}" for x in sorted(ciphers)).encode()).hexdigest()[:12]
     ex_hash = hashlib.sha256(",".join(f"{x:04x}" for x in sorted(x for x in exts if x not in (0x0000, 0x0010))).encode()).hexdigest()[:12]
-    ja4_fp = f"t{ver_tag}{sni_tag}{min(len(ciphers),99):02d}{min(len(exts),99):02d}{alpn_tag}_{cs_hash}_{ex_hash}"
+    tr = "q" if (transport or "t").lower() == "q" else "t"
+    ja4_fp = f"{tr}{ver_tag}{sni_tag}{min(len(ciphers),99):02d}{min(len(exts),99):02d}{alpn_tag}_{cs_hash}_{ex_hash}"
 
     return L7PacketMeta(
-        l7_proto="TLS",
+        l7_proto="QUIC" if tr == "q" else "TLS",
         ja3_hash=ja3_hash,
         ja4_fp=ja4_fp,
         alpn=alpn_first if alpn_list else "",
         sni_hint=sni,
     )
+
+
+def parse_tls_server_cert(payload: bytes) -> Tuple[str, Tuple[str, ...]]:
+    """Passively extract Server Certificate SHA-1 & SAN/CN hostnames from TLS 1.2 Handshake.
+
+    Pure Python (no OpenSSL/_ssl required). Works on server->client TLS records containing
+    HandshakeType=0x0b (Certificate), enabling nDPI 5.0-style Unified Fingerprints even when
+    DNS is bypassed (DoH/DoT/FakeIP).
+    """
+    if len(payload) < 20 or payload[0] != 0x16 or payload[1] != 0x03:
+        return ("", ())
+    pos = 0
+    n = len(payload)
+    cert_bytes = b""
+    while pos + 9 <= n and payload[pos] == 0x16 and payload[pos + 1] == 0x03:
+        rlen = struct.unpack("!H", payload[pos + 3 : pos + 5])[0]
+        rec_end = min(n, pos + 5 + rlen)
+        hpos = pos + 5
+        while hpos + 4 <= rec_end:
+            htype = payload[hpos]
+            hlen = (payload[hpos + 1] << 16) | (payload[hpos + 2] << 8) | payload[hpos + 3]
+            hpos += 4
+            if htype == 0x0B and hpos + 6 <= rec_end:
+                # 3-byte certs_list_len, then 3-byte first cert_len
+                c1_len = (payload[hpos + 3] << 16) | (payload[hpos + 4] << 8) | payload[hpos + 5]
+                c1_start = hpos + 6
+                if c1_len >= 128 and c1_start + min(c1_len, 256) <= n:
+                    cert_bytes = payload[c1_start : min(n, c1_start + c1_len)]
+                    break
+            hpos += hlen
+        if cert_bytes:
+            break
+        pos = rec_end
+    if not cert_bytes:
+        return ("", ())
+
+    sha1_hex = hashlib.sha1(cert_bytes).hexdigest()[:20]
+    # Extract ASN.1 SAN dNSName entries (context-specific primitive tag 0x82 + 1-byte len)
+    sans: List[str] = []
+    seen_s: Set[str] = set()
+    i = 0
+    cn = len(cert_bytes)
+    while i + 4 < cn and len(sans) < 12:
+        if cert_bytes[i] == 0x82:
+            dlen = cert_bytes[i + 1]
+            if 4 <= dlen <= 80 and i + 2 + dlen <= cn:
+                raw_d = cert_bytes[i + 2 : i + 2 + dlen]
+                if all(33 <= b <= 126 for b in raw_d):
+                    dom = raw_d.decode("ascii", errors="ignore").lower().lstrip("*.")
+                    if "." in dom and not dom.replace(".", "").isdigit() and dom not in seen_s:
+                        seen_s.add(dom)
+                        sans.append(dom)
+                        i += 2 + dlen
+                        continue
+        i += 1
+    return (sha1_hex, tuple(sans))
+
+
+def classify_splt(lens: List[int], iats: List[int], proto: str) -> str:
+    """Lightweight SPLT/IAT encrypted-flow classifier (inspired by Sangfor/Fortinet/Huawei DFI).
+
+    Input: signed payload lengths (+client->server, -server->client) and inter-arrival times (ms)
+    for the first 8..16 non-zero packets of a flow.
+    """
+    n = len(lens)
+    if n < 8:
+        return ""
+    up = [x for x in lens if x > 0]
+    dn = [-x for x in lens if x < 0]
+    if not up and not dn:
+        return ""
+    abs_l = [abs(x) for x in lens]
+    avg_len = sum(abs_l) / n
+    big_dn = sum(1 for x in dn if x >= 1150)
+    small_all = sum(1 for x in abs_l if x <= 220)
+    avg_iat = (sum(iats) / len(iats)) if iats else 0.0
+    max_iat = max(iats) if iats else 0
+    p = (proto or "").lower()
+
+    # 1. UDP Real-Time Game (frequent ultra-small symmetric packets 28..125B)
+    if p == "udp" and len(up) >= 3 and len(dn) >= 3 and avg_len <= 125 and small_all / n >= 0.85 and 8 <= avg_iat <= 120:
+        return "game_udp"
+    # 2. UDP Real-Time Voice/Video RTC (symmetric medium packets 125..480B, steady pacing)
+    if p == "udp" and len(up) >= 3 and len(dn) >= 3 and 70 <= avg_len <= 480 and max_iat <= 250:
+        return "realtime_rtc"
+    # 3. Lossless Audio / Chunked Media Stream (large downstream chunks separated by >250ms buffer pauses)
+    if len(dn) >= 4 and big_dn >= 3 and max_iat >= 260 and (sum(dn) / max(1, sum(up) + sum(dn))) >= 0.80:
+        return "lossless_audio"
+    # 4. Sustained Bulk Download (>= 80% full-MTU downstream packets with tiny ACKs/requests, continuous)
+    if len(dn) >= 6 and big_dn / max(1, len(dn)) >= 0.82 and (sum(dn) / max(1, sum(up) + sum(dn))) >= 0.90:
+        return "bulk_download"
+    # 5. Video / Short-Video Stream (bursty large downstream >= 1000B interleaved with small control requests)
+    if len(dn) >= 5 and big_dn >= 4 and (sum(dn) / max(1, sum(up) + sum(dn))) >= 0.78:
+        return "video_stream"
+    return ""
 
 
 _HTTP_METHODS = (b"GET ", b"POST ", b"PUT ", b"HEAD ", b"DELETE ", b"OPTIONS ", b"PATCH ", b"CONNECT ")
@@ -197,9 +300,25 @@ def inspect_l7_payload(proto: str, payload: bytes) -> L7PacketMeta:
         if (mtype == 1 and n == 148) or (mtype == 2 and n == 92) or (mtype == 3 and n == 64) or (mtype == 4 and n % 16 == 0):
             return L7PacketMeta(l7_proto="WireGuard")
 
+    # 4b. WeChat MMTLS proprietary framing (\x16\xf1\x03 / \x17\xf1\x03 / \x19\xf1\x03)
+    if p == "tcp" and n >= 16 and payload[0] in (0x16, 0x17, 0x19) and payload[1:3] == b"\xf1\x03":
+        return L7PacketMeta(l7_proto="wechat")
+
+    # 4c. QQ OICQ binary framing over UDP (0x02 ... 0x03)
+    if p == "udp" and n >= 16 and payload[0] == 0x02 and payload[-1] == 0x03 and payload[1] in (0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d):
+        return L7PacketMeta(l7_proto="qq")
+
+    # 4d. SMB2/3 (\xfeSMB), MQTT CONNECT, RTSP
+    if p == "tcp" and n >= 8 and payload[4:8] == b"\xfeSMB":
+        return L7PacketMeta(l7_proto="smb")
+    if p == "tcp" and n >= 12 and payload[0] == 0x10 and (b"MQTT" in payload[:14] or b"MQIsdp" in payload[:14]):
+        return L7PacketMeta(l7_proto="mqtt", alpn="mqtt")
+    if p == "tcp" and payload.startswith((b"OPTIONS rtsp://", b"DESCRIBE rtsp://", b"PLAY rtsp://", b"RTSP/1.0 ")):
+        return L7PacketMeta(l7_proto="rtsp")
+
     # 5. TLS ClientHello (works on TCP/443, TCP/8443, or any non-standard port)
     if p == "tcp" and payload[0] == 0x16 and n >= 43:
-        tls = parse_tls_client_hello(payload)
+        tls = parse_tls_client_hello(payload, transport="t")
         if tls is not None:
             return tls
 
@@ -214,7 +333,7 @@ def inspect_l7_payload(proto: str, payload: bytes) -> L7PacketMeta:
         if ver in (0x00000001, 0x6B3343CF) or (ver & 0xFF000000) == 0xFF000000:
             q_ch = extract_quic_client_hello(payload)
             if q_ch:
-                q_meta = parse_tls_client_hello(q_ch)
+                q_meta = parse_tls_client_hello(q_ch, transport="q")
                 if q_meta is not None:
                     q_meta.l7_proto = "QUIC"
                     if not q_meta.alpn:
