@@ -177,7 +177,8 @@ class FlowWallDaemon:
         self.app_last_flow: Dict[str, Tuple[int, str, str, str, int, int]] = {}  # app -> (ts, src, dst, proto, sport, dport)
         self.dev_app_last_seen: Dict[Tuple[str, str], Tuple[int, str, int]] = {}  # (dev, app) -> (ts, action, rate_bps)
         self._term_cache: Tuple[float, Dict[str, Dict[str, str]], Dict[str, str]] = (0.0, {}, {})
-        self._prev_ct: Dict[FlowKey, Tuple[int, int, int, int]] = {}
+        self._router_v6_addrs: Set[str] = self._detect_router_v6_addrs()
+        self._prev_ct: Dict[FlowKey, Tuple[int, int, int, int, float]] = {}
         self._ntop_ifid: Optional[int] = None
         self._ntop_cache: Dict[FlowKey, Tuple[str, str]] = {}
         self._ntop_ts = 0.0
@@ -366,7 +367,11 @@ class FlowWallDaemon:
                 sp = int(md.get("sourcePort") or 0)
                 dp = int(md.get("destinationPort") or 0)
                 net = str(md.get("network") or "tcp").lower()
-                real_dst = str(md.get("remoteDestination") or md.get("destinationIP") or "")
+                chains = [str(x).lower() for x in (c.get("chains") or [])]
+                is_direct = any("direct" in ch for ch in chains)
+                # Only unwrap remoteDestination for DIRECT flows! For proxied flows,
+                # remoteDestination is the shared proxy server IP and must NEVER be used as real_dst.
+                real_dst = str(md.get("remoteDestination") or md.get("destinationIP") or "") if is_direct else ""
                 host = str(md.get("host") or md.get("sniffHost") or "").lower()
                 if sip and sp and dp:
                     out[(sip, sp, dp, net)] = (real_dst, host)
@@ -592,9 +597,43 @@ class FlowWallDaemon:
                 self.sigdb.reload(force=True)
             except Exception:
                 pass
+            try:
+                self.learner.refresh_learned_counts(added=1)
+            except Exception:
+                pass
         self._ja3_votes.clear()
         self._ja4_votes.clear()
         self._ja4_ctx_votes.clear()
+
+    def _detect_lan_iface(self) -> str:
+        """Auto-detect LAN bridge/interface for L7 sniffing on any OpenWrt topology (main or bypass)."""
+        cfg_if = str(self.cfg.get("l7_sniff_iface") or "").strip()
+        if cfg_if and cfg_if not in ("auto", "any") and os.path.exists(f"/sys/class/net/{cfg_if}"):
+            return cfg_if
+        if os.path.exists("/sys/class/net/br-lan"):
+            return "br-lan"
+        try:
+            uci_if = subprocess.check_output(["uci", "-q", "get", "network.lan.device"], text=True, stderr=subprocess.DEVNULL, timeout=2).strip()
+            if uci_if and os.path.exists(f"/sys/class/net/{uci_if}"):
+                return uci_if
+        except Exception:
+            pass
+        return "any"
+
+    @staticmethod
+    def _detect_router_v6_addrs() -> Set[str]:
+        """Collect router's own IPv6 addresses so loopback (::1) and router IPv6 never appear as terminals."""
+        addrs: Set[str] = {"::1"}
+        try:
+            out = subprocess.check_output(["ip", "-6", "-o", "addr", "show"], text=True, stderr=subprocess.DEVNULL, timeout=2)
+            for m in re.finditer(r"\binet6\s+([0-9a-fA-F:]+)/\d+", out):
+                try:
+                    addrs.add(str(ipaddress.ip_address(m.group(1))))
+                except ValueError:
+                    pass
+        except Exception:
+            pass
+        return addrs
 
     @staticmethod
     def _detect_router_network() -> Tuple[str, Optional[ipaddress.IPv4Network], str]:
@@ -648,7 +687,6 @@ class FlowWallDaemon:
         strict_no_dom = bool(self.cfg.get("strict_no_domain", False))
         ndpi_map = self._ntop_cache
         pol_state = self.enforcer.load_state()
-        cur_ct: Dict[FlowKey, Tuple[int, int, int, int]] = {}
         tick_dev_apps: set[Tuple[str, str]] = set()
         tick_sec = max(0.05, min(15.0, float(dt)))
         processed = 0
@@ -661,9 +699,15 @@ class FlowWallDaemon:
             if ":" in src:
                 try:
                     s_obj, d_obj = ipaddress.ip_address(src), ipaddress.ip_address(dst)
-                    if s_obj.is_link_local or d_obj.is_multicast or d_obj.is_link_local:
+                    if (
+                        s_obj.is_loopback or d_obj.is_loopback
+                        or s_obj.is_link_local or d_obj.is_link_local
+                        or s_obj.is_multicast or d_obj.is_multicast
+                    ):
                         continue
                     src, dst = str(s_obj), str(d_obj)
+                    if src in self._router_v6_addrs or dst in self._router_v6_addrs:
+                        continue
                 except ValueError:
                     continue
             else:
@@ -680,16 +724,19 @@ class FlowWallDaemon:
             sport, dport = int(sp_s), int(dp_s)
             upkts, ubytes, dpkts, dbytes = int(up_s), int(ub_s), int(dpkt_s), int(db_s)
             key: FlowKey = (src, dst, sport, dport, proto)
-            cur_ct[key] = (ubytes, dbytes, upkts, dpkts)
+            prev = self._prev_ct.get(key)
+            self._prev_ct[key] = (ubytes, dbytes, upkts, dpkts, now)
             if first:
                 continue
 
-            prev = self._prev_ct.get(key)
             if prev is not None and ubytes >= prev[0] and dbytes >= prev[1]:
                 du = ubytes - prev[0]
                 dd = dbytes - prev[1]
                 dpu = max(0, upkts - prev[2])
                 dpd = max(0, dpkts - prev[3])
+            elif prev is not None and (ubytes < prev[0] or dbytes < prev[1]):
+                # Genuine 5-tuple reuse with lower counters (new connection)
+                du, dd, dpu, dpd = ubytes, dbytes, upkts, dpkts
             else:
                 du, dd, dpu, dpd = ubytes, dbytes, upkts, dpkts
 
@@ -864,7 +911,7 @@ class FlowWallDaemon:
                     self._ja3_votes[jh][app] += w_vote
                 if j4 and layer in ("domain_opt", "tls_ja3"):
                     self._ja4_votes[j4][app] += w_vote
-                    if not is_generic_cdn and real_dst and "." in real_dst and ":" not in real_dst:
+                    if _is_pub_real and not is_generic_cdn and real_dst and "." in real_dst and ":" not in real_dst and not real_dst.startswith(("100.64.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.3")):
                         _p = real_dst.split(".")
                         if len(_p) == 4:
                             self._ja4_ctx_votes[f"{j4}@{_p[0]}.{_p[1]}.{_p[2]}.0/24"][app] += w_vote
@@ -917,6 +964,12 @@ class FlowWallDaemon:
                     if len(self._unknown_flows) > 200:
                         for ok in sorted(self._unknown_flows, key=lambda x: self._unknown_flows[x]["bytes"])[:50]:
                             self._unknown_flows.pop(ok, None)
+            else:
+                # Evict immediately once this (dst, dport, proto) is recognized on a later packet/tick
+                _pu = proto.upper()
+                self._unknown_flows.pop((real_dst, dport, _pu), None)
+                if dst != real_dst:
+                    self._unknown_flows.pop((dst, dport, _pu), None)
 
             self.behavior.peers.observe(src, real_dst, dport, app, cat, nl7, now)
             action = self.behavior.classify_action(
@@ -979,7 +1032,12 @@ class FlowWallDaemon:
             pdb[1] += dd
             pdb[2] += dur_inc
 
-        self._prev_ct = cur_ct
+        # Preserve recently-seen conntrack entries for 45s so Linux kernel /proc/net/nf_conntrack
+        # lockless seq_file read races never cause long-lived flows to be double-counted!
+        if len(self._prev_ct) > 256:
+            _ct_cut = now - 45.0
+            for _ck in [k for k, v in self._prev_ct.items() if v[4] < _ct_cut]:
+                self._prev_ct.pop(_ck, None)
         return processed
 
     def flush_db(self, now: float) -> None:
@@ -1085,7 +1143,7 @@ class FlowWallDaemon:
         ):
             raw_rows.append((int(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4]), int(r[5]), int(r[6]), int(r[7])))
         for (hb, ap, ct, ac, _ly, dv), vals in self.pending_db.items():
-            raw_rows.append((hb, ap, ct, ac, dv, vals[0], vals[1], vals[2]))
+            raw_rows.append((hb, ap, ct, ac, dv, vals[0], vals[1], int(round(vals[2]))))
 
         windows_out: Dict[str, List[Dict[str, Any]]] = {}
         for wkey, secs in (("1h", 3600), ("24h", 86400), ("7d", 7 * 86400), ("31d", 31 * 86400)):
@@ -1161,6 +1219,8 @@ class FlowWallDaemon:
         dev_agg: Dict[str, Dict[str, Any]] = {}
         for hb, ap, ct, ac, dv, u_b, d_b, dur_s in raw_rows:
             if hb < cutoff_24h:
+                continue
+            if dv in self._router_v6_addrs or dv == "::1":
                 continue
             cdev = ip_to_canon.get(dv, dv)
             meta = terminals_meta.get(cdev, {"ip": cdev, "name": cdev, "mac": ""})
@@ -1347,7 +1407,20 @@ class FlowWallDaemon:
 
         windows_out, terminals_out = self.build_analytics_windows(now)
 
-        unk_top = sorted(self._unknown_flows.values(), key=lambda x: -x["bytes"])[:15]
+        unk_filtered = []
+        for uk, ue in list(self._unknown_flows.items()):
+            if int(now) - int(ue.get("ts") or 0) > 3600:
+                self._unknown_flows.pop(uk, None)
+                continue
+            if ue.get("src") in self._router_v6_addrs or ue.get("dst") in self._router_v6_addrs or ue.get("dst") == "::1":
+                self._unknown_flows.pop(uk, None)
+                continue
+            uh = str(ue.get("host") or "").strip().lower()
+            if uh and self.sigdb.lookup_domain_app(uh) is not None:
+                self._unknown_flows.pop(uk, None)
+                continue
+            unk_filtered.append(ue)
+        unk_top = sorted(unk_filtered, key=lambda x: -x["bytes"])[:15]
 
         return {
             "version": "2.2.0",
@@ -1517,7 +1590,7 @@ class FlowWallDaemon:
         if perf_init.get("l7_sniff", True) and self._sniffer is None:
             try:
                 self._sniffer = L7Sniffer(
-                    iface=str(self.cfg.get("l7_sniff_iface") or "br-lan"),
+                    iface=self._detect_lan_iface(),
                     store=self._l7_cache,
                     ttl=float(self.cfg.get("l7_sniff_ttl_sec") or 180),
                 )
@@ -1526,11 +1599,14 @@ class FlowWallDaemon:
                 self._sniffer = None
 
         self.enforcer.apply_base_table()
-        first = True
+        warmup_ticks = 2
         last_sample = time.time()
         last_pub = 0.0
         last_flush = time.time()
-        last_learn = time.time()
+        # Trigger first auto-learn pass ~45s after startup (once real traffic is observed)
+        # instead of forcing new users to wait 10 minutes staring at 0!
+        _learn_iv = max(600.0, float(self.cfg.get("auto_learn_interval_min", 10)) * 60.0)
+        last_learn = time.time() - _learn_iv + 45.0
 
         while self._running:
             now = time.time()
@@ -1556,8 +1632,9 @@ class FlowWallDaemon:
             if os.path.exists("/proc/net/nf_conntrack"):
                 try:
                     with open("/proc/net/nf_conntrack", "r", encoding="utf-8", errors="ignore") as f:
-                        self.parse_conntrack_lines(f.readlines(), now, dt, first=first)
-                    first = False
+                        self.parse_conntrack_lines(f.readlines(), now, dt, first=(warmup_ticks > 0))
+                    if warmup_ticks > 0:
+                        warmup_ticks -= 1
                 except Exception:
                     pass
 

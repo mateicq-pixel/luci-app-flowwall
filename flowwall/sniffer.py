@@ -65,7 +65,16 @@ class L7Sniffer(threading.Thread):
     def run(self) -> None:  # noqa: D401
         try:
             sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ETH_P_ALL))
-            sock.bind((self.iface, ETH_P_ALL))
+            bound = False
+            if self.iface and self.iface not in ("any", "auto"):
+                try:
+                    sock.bind((self.iface, ETH_P_ALL))
+                    bound = True
+                except OSError:
+                    bound = False
+            if not bound:
+                sock.bind(("", ETH_P_ALL))
+                self.iface = "any"
             sock.settimeout(1.0)
         except Exception as exc:  # pragma: no cover - depends on kernel perms
             self.failed = f"{type(exc).__name__}: {exc}"
