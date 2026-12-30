@@ -292,10 +292,6 @@
                                             "min_active":  0.65,
                                             "max_burst":  2.8,
                                             "min_rate_bps":  2500
-                                        },
-                                        {
-                                            "type":  "domain",
-                                            "value":  "turns.goog"
                                         }
                                     ]
                  },
@@ -612,6 +608,10 @@
                                         {
                                             "type":  "domain",
                                             "value":  "gstatic.com"
+                                        },
+                                        {
+                                            "type":  "domain",
+                                            "value":  "turns.goog"
                                         }
                                     ]
                  },
@@ -780,6 +780,10 @@
                                         {
                                             "type":  "domain",
                                             "value":  "dbankcloud.cn"
+                                        },
+                                        {
+                                            "type":  "cidr",
+                                            "value":  "110.41.0.0/16"
                                         }
                                     ]
                  },

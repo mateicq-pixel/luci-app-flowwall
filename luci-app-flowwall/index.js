@@ -13,6 +13,9 @@ var renderDualDonutCard = fwIcons.renderDualDonutCard;
 var callStatus = rpc.declare({ object: 'luci.flowwall', method: 'status', expect: {} });
 var callLive = rpc.declare({ object: 'luci.flowwall', method: 'live', expect: {} });
 var callAppCatalog = rpc.declare({ object: 'luci.flowwall', method: 'app_catalog', expect: {} });
+var callCheckUpdate = rpc.declare({ object: 'luci.flowwall', method: 'check_update', expect: {} });
+var callDoSelfUpdate = rpc.declare({ object: 'luci.flowwall', method: 'do_self_update', params: ['download_url', 'force'], expect: {} });
+var callSetAutoUpdate = rpc.declare({ object: 'luci.flowwall', method: 'set_auto_update', params: ['enabled', 'hour'], expect: {} });
 var callListApps = rpc.declare({ object: 'luci.flowwall', method: 'list_apps', expect: {} });
 var callGetLogs = rpc.declare({ object: 'luci.flowwall', method: 'get_logs', expect: {} });
 var callSecurityLogs = rpc.declare({ object: 'luci.flowwall', method: 'security_logs', params: ['days'], expect: {} });
@@ -1117,6 +1120,75 @@ return view.extend({
 		}));
 
 		var secSchedule = E('div', { style: 'background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px;margin-bottom:14px;' }, [
+			E('h4', { style: 'margin:0 0 10px 0;font-size:15px;' }, '软件版本与在线更新（GitHub Release · 多镜像加速）'),
+			(function() {
+				var autoUpdOn = !!(cfg.self_update_enabled);
+				var updStatusEl = E('div', { style: 'font-size:12.5px;color:#64748b;margin-top:8px;' },
+					self._updateInfo
+						? (self._updateInfo.message || '')
+						: ('当前更新方式：' + (autoUpdOn ? '自动模式（每天 04:50 自动拉取并安装新版）' : '手动模式（按需点击下方按钮检测与升级）')));
+				var notesBox = E('div', { style: 'margin-top:8px;' });
+				var paintUpdateInfo = function(info) {
+					self._updateInfo = info;
+					notesBox.innerHTML = '';
+					if (!info) return;
+					updStatusEl.textContent = info.message || '';
+					if (info.ok && info.has_update) {
+						notesBox.appendChild(E('div', { style: 'padding:10px 12px;border-radius:8px;background:#f0fdf4;border:1px solid #bbf7d0;font-size:12px;' }, [
+							E('div', { style: 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;' }, [
+								E('strong', {}, '发现新版本：' + (info.release_title || ('v' + info.latest_version))),
+								E('button', {
+									type: 'button',
+									class: 'btn cbi-button cbi-button-apply',
+									click: function() {
+										if (!confirm('确认下载并升级到 v' + info.latest_version + '？升级过程约 5 秒，完成后刷新页面即可。')) return;
+										updStatusEl.textContent = '正在多源拉取并校验 .ipk 安装包，请稍候…';
+										callDoSelfUpdate(info.download_url || '', false).then(function(r) {
+											ui.addNotification(null, E('p', r.message || ''), r.ok ? 'info' : 'error');
+											updStatusEl.textContent = r.message || '';
+										});
+									}
+								}, '立即一键升级到 v' + info.latest_version)
+							]),
+							info.release_notes ? E('pre', { style: 'margin:0;white-space:pre-wrap;font-size:11.5px;max-height:140px;overflow:auto;color:inherit;opacity:0.85;' }, info.release_notes) : ''
+						]));
+					}
+				};
+				if (self._updateInfo) paintUpdateInfo(self._updateInfo);
+				var modeSel = E('select', {
+					class: 'cbi-input-select',
+					style: 'width:225px;',
+					change: function() {
+						var en = modeSel.value === 'auto';
+						callSetAutoUpdate(en, 4).then(function(r) {
+							ui.addNotification(null, E('p', r.message || ''), r.ok ? 'info' : 'error');
+							updStatusEl.textContent = r.message || '';
+						});
+					}
+				}, [
+					E('option', { value: 'manual', selected: !autoUpdOn ? '' : null }, '手动更新（推荐，按需点击）'),
+					E('option', { value: 'auto', selected: autoUpdOn ? '' : null }, '自动更新（每天 04:50 静默升级）')
+				]);
+				return E('div', { style: 'margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid #e2e8f0;' }, [
+					E('div', { style: 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;' }, [
+						E('span', { style: 'font-size:12.5px;color:#64748b;' }, '更新方式：'),
+						modeSel,
+						E('button', {
+							type: 'button',
+							class: 'btn cbi-button cbi-button-action',
+							click: function() {
+								updStatusEl.textContent = '正在连接 GitHub 检测最新版本…';
+								callCheckUpdate().then(function(r) {
+									paintUpdateInfo(r);
+									ui.addNotification(null, E('p', r.message || ''), r.ok ? 'info' : 'warning');
+								});
+							}
+						}, '检查新版本')
+					]),
+					updStatusEl,
+					notesBox
+				]);
+			})(),
 			E('h4', { style: 'margin:0 0 12px 0;font-size:15px;' }, '长期自动化更新与性能/识别策略'),
 			E('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px;font-size:13px;margin-bottom:14px;' }, [
 				E('div', {}, ['性能档位：', selPerf, perfInfo.arch ? E('span', { style: 'font-size:11.5px;color:#64748b;margin-left:6px;' }, '(' + perfInfo.arch + ' · ' + (perfInfo.mem_mb || '?') + 'MB → ' + (perfInfo.profile || 'high') + ')') : '']),
