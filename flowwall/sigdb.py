@@ -263,6 +263,7 @@ class SignatureDatabase:
 
         eng.ac.build()
         eng.ua_ac.build()
+        eng.ja4_prefix_map.sort(key=lambda item: -len(item[0]))
         self.engine = eng
         self._mtimes = cur_mtimes
         return True
@@ -560,8 +561,14 @@ class SignatureDatabase:
             if res:
                 return _refine_umbrella(res)
         if meta.ja4_fp:
+            ja4 = meta.ja4_fp.lower()
+            exact = eng.ja4_map.get(ja4)
+            if exact:
+                res = _resolve(exact, "tls_ja4")
+                if res:
+                    return _refine_umbrella(res)
             for pref, aid in eng.ja4_prefix_map:
-                if meta.ja4_fp.startswith(pref):
+                if ja4.startswith(pref):
                     res = _resolve(aid, "tls_ja4")
                     if res:
                         return _refine_umbrella(res)

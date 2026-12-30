@@ -116,14 +116,7 @@ class AutoLearner:
             c_ln = f"{expr} /usr/bin/flowwall-ctl update-online >/dev/null 2>&1 # flowwall-online"
             lines.append(c_ln)
             added_cron.append(c_ln)
-        if cfg.get("auto_learn_enabled", True):
-            iv = int(cfg.get("auto_learn_interval_min", 10))
-            if iv not in (10, 15, 30, 60):
-                iv = 10
-            expr_l = "5 * * * *" if iv == 60 else f"*/{iv} * * * *"
-            c_ln2 = f"{expr_l} /usr/bin/flowwall-ctl learn-now >/dev/null 2>&1 # flowwall-learn"
-            lines.append(c_ln2)
-            added_cron.append(c_ln2)
+        # The daemon schedules learning. Avoid a second concurrent cron job.
         try:
             with open(cron_p + ".tmp", "w", encoding="utf-8") as f:
                 for ln in lines:

@@ -191,6 +191,7 @@ class FlowWallDaemon:
         self._af_host_cache: Dict[Tuple[str, str, str, str, str], str] = {}
         self._af_host_ts: float = 0.0
         self._l7_cache: Dict[FlowKey, Tuple[Any, float]] = {}
+        self._revote_transitions = collections.Counter()
         self._sniffer: Optional[L7Sniffer] = None
         self._ja3_votes: Dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
         self._ja4_votes: Dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
@@ -797,7 +798,7 @@ class FlowWallDaemon:
             #    华为智慧生活(tcp/5683)、Cloudflare Tunnel(tcp/7844) 等专属端口倒退回 domain_opt！
             # 2) 仅当当前命中大桶应用（AGGREGATE_CDN_APPS）或 ip_cidr/tls_ja3/l7_proto 与具体域名
             #    明确冲突（指向不同的非大桶具体应用）时，才以域名纠偏；同应用一律保留非域名层！
-            if not strict_no_dom and nhost and layer in ("ip_cidr", "tls_ja3", "l7_proto"):
+            if not strict_no_dom and nhost and layer in ("ip_cidr", "tls_ja3"):
                 try:
                     _fc = self.sigdb.lookup_domain_all(nhost)
                 except Exception:
@@ -810,6 +811,10 @@ class FlowWallDaemon:
                     _ftied = [c for c in _fpool if c[2] == _ftop]
                     _fbest = None
                     if len(_ftied) > 1:
+                        # Shared names cannot displace an already supported specific app.
+                        if any(c[0] == app for c in _ftied):
+                            _ftied = []
+                    if len(_ftied) > 1:
                         _frec = self._dev_app_recent.get(src) or {}
                         _fbest_ts = 0.0
                         for c in _ftied:
@@ -819,7 +824,7 @@ class FlowWallDaemon:
                         if _fbest is None or (_fbest_ts <= 0 or now - _fbest_ts > 900.0):
                             _ftied.sort(key=lambda c: -c[3])
                             _fbest = _ftied[0]
-                    else:
+                    elif _ftied:
                         _fbest = _ftied[0]
                     if _fbest and _fbest[0] and _fbest[0] != app:
                         _a1 = app.lower().replace("服务", "").strip()
@@ -924,6 +929,10 @@ class FlowWallDaemon:
                 cfg=self.cfg,
             ) or ("未识别" if app == "未识别" else "网页/API")
 
+            if st.app and st.app != app:
+                transition = ("resolved" if st.app == "未识别" else
+                              "lost" if app == "未识别" else "changed")
+                self._revote_transitions[transition] += 1
             st.app, st.category, st.layer, st.action, st.l7_proto = app, cat, layer, action, nl7
 
             # Enforce App / Action blocking policies if matched
@@ -935,12 +944,12 @@ class FlowWallDaemon:
                 state=pol_state,
             )
             if matched_pol is not None:
-                self.enforcer.enforce_flow_block(src, dst, proto, dport, now)
-                with self.db:
-                    self.db.execute(
-                        "INSERT INTO policy_hits VALUES(?,?,?,?,?,?)",
-                        (int(now), str(matched_pol.get("name") or "策略阻断"), src, dst, app, action),
-                    )
+                if self.enforcer.enforce_flow_block(src, dst, proto, dport, now):
+                    with self.db:
+                        self.db.execute(
+                            "INSERT INTO policy_hits VALUES(?,?,?,?,?,?)",
+                            (int(now), str(matched_pol.get("name") or "策略阻断"), src, dst, app, action),
+                        )
 
             # Accumulate telemetry & deduplicated wall-clock usage duration
             self.layer_bytes[layer] += du + dd
@@ -1359,6 +1368,7 @@ class FlowWallDaemon:
                 "non_domain_pct": round(nondom_b * 100.0 / tot_b, 2) if tot_b > 0 else 100.0,
                 "total_pct": round(rec_b * 100.0 / tot_b, 2) if tot_b > 0 else 100.0,
                 "layers": dict(self.layer_bytes),
+                "revote_transitions": dict(self._revote_transitions),
             },
             "actions": {
                 "total_bytes": tot_b,
@@ -1520,14 +1530,14 @@ class FlowWallDaemon:
         last_sample = time.time()
         last_pub = 0.0
         last_flush = time.time()
-        last_learn = 0.0
+        last_learn = time.time()
 
         while self._running:
             now = time.time()
             dt = max(0.05, now - last_sample)
             last_sample = now
 
-            if now - last_learn >= float(self.cfg.get("auto_learn_interval_sec", 600)):
+            if self.cfg.get("auto_learn_enabled", True) and now - last_learn >= max(600, float(self.cfg.get("auto_learn_interval_min", 10)) * 60):
                 try:
                     self.learner.learn_now()
                 except Exception:
