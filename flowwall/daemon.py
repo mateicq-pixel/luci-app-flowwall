@@ -1430,11 +1430,31 @@ class FlowWallDaemon:
         self.sigdb.reload(force=False)
         self.behavior.prune(now)
         snap = self.build_status_snapshot(now)
+        # Enrich with daemon_running / pid / snapshots / cron so RPCD can serve status in ~3ms (zero Python!)
+        snap["daemon_running"] = True
+        snap["daemon_pid"] = str(os.getpid())
+        snap["snapshots"] = self.sigdb.list_snapshots()
+        try:
+            cron_p = "/etc/crontabs/root"
+            snap["cron"] = [
+                ln.strip() for ln in open(cron_p, "r", encoding="utf-8", errors="ignore")
+                if "flowwall" in ln and not ln.strip().startswith("#")
+            ] if os.path.exists(cron_p) else []
+        except Exception:
+            snap["cron"] = []
         out_p = os.path.join(self.runtime_dir, "status.json")
         tmp_p = out_p + ".tmp"
         with open(tmp_p, "w", encoding="utf-8") as f:
             json.dump(snap, f, ensure_ascii=False)
         os.replace(tmp_p, out_p)
+        rpc_p = os.path.join(self.runtime_dir, "status_rpc.json")
+        rpc_tmp = rpc_p + ".tmp"
+        try:
+            with open(rpc_tmp, "w", encoding="utf-8") as f:
+                json.dump(snap, f, ensure_ascii=False)
+            os.replace(rpc_tmp, rpc_p)
+        except Exception:
+            pass
         return snap
 
     def run_forever(self) -> None:
