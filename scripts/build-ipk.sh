@@ -3,7 +3,7 @@
 set -eu
 
 ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-VERSION="1.0.0-1"
+VERSION="2.4.0-1"
 PKG_NAME="luci-app-flowwall"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -16,6 +16,8 @@ cp "$ROOT_DIR"/flowwall/*.py "$STAGE/usr/share/flowwall/flowwall/"
 cp -R "$ROOT_DIR"/luci-app-flowwall/root/* "$STAGE/"
 cp -R "$ROOT_DIR"/luci-app-flowwall/htdocs/* "$STAGE/www/"
 
+find "$STAGE" -type d -exec chmod 755 {} +
+find "$STAGE" -type f -exec chmod 644 {} +
 chmod 0755 "$STAGE/usr/bin/flowwalld" \
            "$STAGE/usr/bin/flowwall-ctl" \
            "$STAGE/etc/init.d/flowwall" \
@@ -38,7 +40,26 @@ EOF
 cat > "$CTRL/postinst" <<'EOF'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT:-}" ] && exit 0
-rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
+# 1. Auto-clean legacy backup/temp/bytecode residue on every install or upgrade
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* /tmp/flowwall/status_rpc.json /tmp/flowwall/live.json 2>/dev/null || true
+rm -rf /usr/share/flowwall/__pycache__ /usr/share/flowwall/flowwall/__pycache__ 2>/dev/null || true
+rm -f /usr/share/flowwall/*.pyc /usr/share/flowwall/flowwall/*.pyc 2>/dev/null || true
+rm -f /www/luci-static/resources/view/flowwall/*.bak* /etc/flowwall/*.bak* /etc/flowwall/signatures/*.bak* /var/lib/flowwall/*.bak* 2>/dev/null || true
+# 2. Ensure web static assets are readable by non-root nginx/uhttpd workers
+for d in /www/luci-static/resources/flowwall /www/luci-static/resources/view/flowwall; do
+  [ -d "$d" ] || continue
+  find "$d" -type d -exec chmod 755 {} + 2>/dev/null || true
+  find "$d" -type f -exec chmod 644 {} + 2>/dev/null || true
+done
+# 3. Ensure nginx sends Cache-Control: no-cache for FlowWall views (prevents Edge/Chrome stale JS cache)
+if [ -d /etc/nginx/conf.d ]; then
+  cat > /etc/nginx/conf.d/flowwall-nocache.conf <<'NGX'
+location ^~ /luci-static/resources/view/flowwall/ {
+    add_header Cache-Control "no-cache, must-revalidate" always;
+}
+NGX
+  nginx -s reload 2>/dev/null || true
+fi
 /etc/init.d/rpcd reload 2>/dev/null || true
 /etc/init.d/flowwall enable 2>/dev/null || true
 /etc/init.d/flowwall restart 2>/dev/null || true
