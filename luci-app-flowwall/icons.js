@@ -47,6 +47,7 @@ var BRAND_REGISTRY = [
 	[['spotify'], ['#22c55e', '#15803d', '@music', '#ffffff']],
 	[['网易云音乐', 'netease'], ['#ef4444', '#b91c1c', '@music', '#ffffff']],
 	[['qq音乐', '汽水音乐'], ['#10b981', '#059669', '@music', '#ffffff']],
+	[['华为音乐', 'huawei_music', 'himusic'], ['#e11d48', '#be123c', '@music', '#ffffff']],
 
 	[['gemini'], ['#4f46e5', '#06b6d4', '@spark', '#ffffff']],
 	[['chatgpt', 'openai'], ['#10a37f', '#0d9488', '@spark', '#ffffff']],

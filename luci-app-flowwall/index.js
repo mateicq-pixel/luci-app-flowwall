@@ -118,7 +118,7 @@ var ACT_COLORS = {
 
 var LAYER_META = [
 	['payload_ac', 'AC 自动机字节特征', '#2563eb'],
-	['tls_ja3', 'TLS JA3/JA4/ALPN 指纹', '#6366f1'],
+	['tls_ja3', 'TLS JA4 / 证书 / ALPN 指纹', '#6366f1'],
 	['http_ua', 'HTTP 头部 / UA 特征', '#0891b2'],
 	['l7_proto', '七层协议指纹 (nDPI/L7)', '#10b981'],
 	['flow_profile', '流量形态与包长特征', '#8b5cf6'],
@@ -134,26 +134,40 @@ var CATEGORIES = [
 	'办公与协作', '电商与生活', '云服务与基础设施', '自建与内网服务', '安全与隧道', '系统与网络'
 ];
 
+function _rgbLum(str) {
+	if (!str) return null;
+	var m = str.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?/);
+	if (!m) return null;
+	var alpha = m[4] !== undefined ? parseFloat(m[4]) : 1;
+	if (alpha <= 0.15) return null;
+	return 0.299 * parseInt(m[1], 10) + 0.587 * parseInt(m[2], 10) + 0.114 * parseInt(m[3], 10);
+}
+
 function detectDarkMode() {
 	try {
 		var html = document.documentElement;
 		var body = document.body;
-		if (html.getAttribute('data-darkmode') === 'true' || html.getAttribute('data-theme') === 'dark') return true;
-		if (body && (body.classList.contains('dark') || body.classList.contains('dark-mode'))) return true;
-		var targets = [document.querySelector('#maincontent'), document.querySelector('.main-right'), body, html];
-		for (var i = 0; i < targets.length; i++) {
-			var el = targets[i];
-			if (!el) continue;
-			var bg = getComputedStyle(el).backgroundColor || '';
-			var m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?/);
-			if (m) {
-				var alpha = m[4] !== undefined ? parseFloat(m[4]) : 1;
-				if (alpha > 0.15) {
-					var lum = 0.299 * parseInt(m[1], 10) + 0.587 * parseInt(m[2], 10) + 0.114 * parseInt(m[3], 10);
-					return lum < 130;
-				}
-			}
+		var hAttr = (html.getAttribute('data-darkmode') || '') + ' ' + (html.getAttribute('data-theme') || '') + ' ' + (html.className || '');
+		var bAttr = body ? ((body.getAttribute('data-darkmode') || '') + ' ' + (body.getAttribute('data-theme') || '') + ' ' + (body.className || '')) : '';
+		if (/\b(dark|dark-mode|true)\b/i.test(hAttr) || /\b(dark|dark-mode)\b/i.test(bAttr)) return true;
+
+		/* 1. Check computed text color of body / maincontent: light text (lum > 145) is ALWAYS a dark theme */
+		var textTargets = [document.querySelector('#maincontent'), document.querySelector('.main-right'), body, html];
+		for (var t = 0; t < textTargets.length; t++) {
+			if (!textTargets[t]) continue;
+			var fgLum = _rgbLum(getComputedStyle(textTargets[t]).color);
+			if (fgLum !== null && fgLum > 145) return true;
 		}
+
+		/* 2. Check computed background luminance across page containers */
+		var bgTargets = [document.querySelector('#maincontent'), document.querySelector('.main-right'), document.querySelector('.main'), body, html];
+		for (var i = 0; i < bgTargets.length; i++) {
+			if (!bgTargets[i]) continue;
+			var bgLum = _rgbLum(getComputedStyle(bgTargets[i]).backgroundColor);
+			if (bgLum !== null) return bgLum < 140;
+		}
+
+		if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) return true;
 	} catch (e) {}
 	return false;
 }
@@ -161,38 +175,56 @@ function detectDarkMode() {
 function ensureResponsiveCss() {
 	if (document.getElementById('fw-responsive-css')) return;
 	var css = [
-		/* Automatic Light & Dark Theme CSS Variables (fixes invisible white-on-white text in Dark LuCI themes!) */
-		'.fw-root { --fw-card:#ffffff; --fw-sub:#f8fafc; --fw-border:#e2e8f0; --fw-text:#0f172a; --fw-text2:#334155; --fw-muted:#64748b; --fw-pill:#f1f5f9; width:100%; max-width:1960px; margin:0 auto; box-sizing:border-box; color:var(--fw-text); }',
-		'.fw-root.fw-dark { --fw-card:#1e293b; --fw-sub:#0f172a; --fw-border:#334155; --fw-text:#f1f5f9; --fw-text2:#cbd5e1; --fw-muted:#94a3b8; --fw-pill:#334155; }',
+		/* Follow the router's active LuCI theme natively (Vantage, Bootstrap Light/Dark, Argon, Material, FastNet, iStore) */
+		'.fw-root { --fw-card:var(--card-bg-color, var(--background-color-high, var(--cbi-section-background, rgba(128,128,128,0.06)))); --fw-sub:var(--background-color-medium, rgba(128,128,128,0.09)); --fw-border:var(--border-color, var(--border-color-medium, rgba(128,128,128,0.22))); --fw-text:var(--text, var(--text-color-highest, var(--text-color-high, inherit))); --fw-text2:var(--text-2, var(--text-color-high, inherit)); --fw-muted:var(--text-3, var(--text-2, var(--text-color-medium, inherit))); --fw-pill:rgba(128,128,128,0.14); width:100%; max-width:1960px; margin:0 auto; box-sizing:border-box; color:var(--fw-text); }',
 		'.fw-root [style*="background:#fff"], .fw-root [style*="background: #fff"], .fw-root .fw-kpi-card, .fw-root .fw-toolbar, .fw-root .fw-dual-card { background:var(--fw-card) !important; border-color:var(--fw-border) !important; color:var(--fw-text) !important; }',
 		'.fw-root [style*="background:#f8fafc"], .fw-root [style*="background: #f8fafc"] { background:var(--fw-sub) !important; border-color:var(--fw-border) !important; color:var(--fw-text2) !important; }',
-		'.fw-root h3, .fw-root h4, .fw-root h5, .fw-root strong, .fw-root label, .fw-root summary { color:var(--fw-text) !important; }',
+		'.fw-root [style*="background:#f1f5f9"] { background:var(--fw-pill) !important; color:var(--fw-text2) !important; }',
+		'.fw-root [style*="background:#e2e8f0"] { background:var(--fw-border) !important; }',
+		'.fw-root h2, .fw-root h3, .fw-root h4, .fw-root h5, .fw-root strong, .fw-root label, .fw-root summary { color:var(--fw-text) !important; }',
 		'.fw-root [style*="color:#0f172a"], .fw-root [style*="color:#1e293b"], .fw-root [style*="color:#334155"] { color:var(--fw-text) !important; }',
 		'.fw-root [style*="color:#475569"], .fw-root [style*="color:#64748b"], .fw-root [style*="color:#94a3b8"] { color:var(--fw-muted) !important; }',
-		'.fw-root.fw-dark [style*="background:#f1f5f9"] { background:var(--fw-pill) !important; color:var(--fw-text2) !important; }',
-		'.fw-root.fw-dark [style*="background:#e2e8f0"] { background:#334155 !important; }',
-		'.fw-root.fw-dark svg text[fill="#0f172a"] { fill:#f1f5f9 !important; }',
-		'.fw-root.fw-dark svg text[fill="#64748b"] { fill:#94a3b8 !important; }',
-		'.fw-root.fw-dark svg path[stroke="#ffffff"] { stroke:#1e293b !important; }',
-		'.fw-root.fw-dark .table, .fw-root.fw-dark .tr, .fw-root.fw-dark .td, .fw-root.fw-dark .th { color:var(--fw-text) !important; border-color:var(--fw-border) !important; background:transparent !important; }',
-		'.fw-root.fw-dark [style*="background:#fff1f2"] { background:rgba(225,29,72,.16) !important; border-color:rgba(225,29,72,.4) !important; }',
-		'.fw-root.fw-dark [style*="background:#fffbeb"] { background:rgba(217,119,6,.16) !important; border-color:rgba(217,119,6,.4) !important; }',
-		'.fw-root.fw-dark [style*="background:#faf5ff"] { background:rgba(147,51,234,.16) !important; border-color:rgba(147,51,234,.4) !important; }',
-		'.fw-root.fw-dark [style*="background:#ecfdf5"] { background:rgba(5,150,105,.16) !important; border-color:rgba(5,150,105,.4) !important; }',
-		'.fw-root.fw-dark [style*="background:#eef2ff"] { background:rgba(99,102,241,.22) !important; color:#c7d2fe !important; }',
-		'.fw-root.fw-dark [style*="background:#f0fdf4"] { background:rgba(22,163,74,.18) !important; border-color:rgba(22,163,74,.4) !important; }',
-		'.fw-root.fw-dark [style*="background:#fef2f2"] { background:rgba(220,38,38,.18) !important; border-color:rgba(220,38,38,.4) !important; }',
-		'.fw-root.fw-dark button[style*="background:#fff"] { background:#0f172a !important; color:#cbd5e1 !important; }',
-		'.fw-root.fw-dark button[style*="background:#eff6ff"] { background:rgba(37,99,235,.28) !important; color:#93c5fd !important; }',
-		'.fw-root.fw-dark button[style*="background:#f5f3ff"] { background:rgba(139,92,246,.28) !important; color:#ddd6fe !important; }',
+		/* Tables inherit router theme text color with translucent theme-safe surfaces */
+		'.fw-root table, .fw-root thead, .fw-root tbody, .fw-root tr, .fw-root td, .fw-root .table, .fw-root .tr, .fw-root .td { color:var(--fw-text) !important; background:transparent !important; border-color:var(--fw-border) !important; }',
+		'.fw-root th, .fw-root .th, .fw-root tr.table-titles th { color:var(--fw-text) !important; background:var(--fw-sub) !important; border-color:var(--fw-border) !important; }',
+		'.fw-root tr:hover td, .fw-root .tr:hover .td { background:rgba(128,128,128,0.12) !important; }',
+		/* SVG donut text follows current theme text color automatically */
+		'.fw-root svg text[fill="#0f172a"] { fill:currentColor !important; }',
+		'.fw-root svg text[fill="#64748b"] { fill:currentColor !important; opacity:0.65; }',
+		'.fw-root.fw-dark svg path[stroke="#ffffff"] { stroke:var(--bg, rgba(15,23,42,0.85)) !important; }',
+		/* Body-mounted hover tooltip & modal dialogs also follow router theme */
+		'.fw-tooltip { position:fixed; display:none; z-index:99999; background:var(--bg, var(--background-color-high, #fff)); color:var(--text, var(--text-color-highest, inherit)); border:1px solid var(--border-color, var(--border-color-medium, rgba(128,128,128,0.28))); border-radius:12px; box-shadow:0 12px 34px rgba(0,0,0,.28); padding:11px 16px 12px; min-width:236px; max-width:320px; font-size:12.5px; line-height:1.85; pointer-events:none; }',
+		'.fw-tooltip-title { display:flex; align-items:center; gap:6px; font-weight:700; font-size:13px; margin-bottom:6px; padding-bottom:6px; border-bottom:1px solid var(--border-color, rgba(128,128,128,0.22)); }',
+		'.fw-tooltip-k { color:var(--text-3, var(--text-color-medium, inherit)); opacity:0.75; flex:0 0 auto; }',
+		'.fw-tooltip-v { font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; }',
+		/* Subtle translucent semantic tints that work cleanly on BOTH light and dark router themes */
+		'.fw-root [style*="background:#fff1f2"] { background:rgba(225,29,72,.12) !important; border-color:rgba(225,29,72,.35) !important; }',
+		'.fw-root [style*="background:#fffbeb"] { background:rgba(217,119,6,.12) !important; border-color:rgba(217,119,6,.35) !important; }',
+		'.fw-root [style*="background:#faf5ff"] { background:rgba(147,51,234,.12) !important; border-color:rgba(147,51,234,.35) !important; }',
+		'.fw-root [style*="background:#ecfdf5"] { background:rgba(5,150,105,.15) !important; border-color:rgba(5,150,105,.4) !important; }',
+		'.fw-root [style*="background:#eef2ff"] { background:rgba(99,102,241,.18) !important; }',
+		'.fw-root [style*="background:#f0fdf4"] { background:rgba(22,163,74,.14) !important; border-color:rgba(22,163,74,.35) !important; }',
+		'.fw-root [style*="background:#fef2f2"] { background:rgba(220,38,38,.14) !important; border-color:rgba(220,38,38,.35) !important; }',
+		'.fw-root.fw-dark [style*="background:#dcfce7"] { background:rgba(22,163,74,.22) !important; color:#4ade80 !important; }',
+		'.fw-root.fw-dark [style*="background:#fef3c7"] { background:rgba(217,119,6,.22) !important; color:#fbbf24 !important; }',
+		'.fw-root.fw-dark [style*="background:#fee2e2"] { background:rgba(220,38,38,.22) !important; color:#f87171 !important; }',
+		'.fw-root.fw-dark [style*="color:#b91c1c"] { color:#f87171 !important; }',
+		'.fw-root.fw-dark [style*="color:#4338ca"] { color:#a5b4fc !important; }',
+		'.fw-root.fw-dark [style*="color:#1d4ed8"], .fw-root.fw-dark [style*="color:#2563eb"] { color:#60a5fa !important; }',
+		'.fw-root.fw-dark [style*="color:#047857"], .fw-root.fw-dark [style*="color:#15803d"], .fw-root.fw-dark [style*="color:#166534"], .fw-root.fw-dark [style*="color:#059669"] { color:#34d399 !important; }',
+		'.fw-root.fw-dark [style*="color:#92400e"] { color:#fbbf24 !important; }',
+		'.fw-root button[style*="background:#fff"] { background:var(--fw-sub) !important; color:var(--fw-text) !important; }',
+		'.fw-root button[style*="background:#eff6ff"] { background:rgba(37,99,235,.22) !important; color:var(--fw-text) !important; }',
+		'.fw-root button[style*="background:#ecfdf5"] { background:rgba(5,150,105,.24) !important; color:var(--fw-text) !important; }',
+		'.fw-root button[style*="background:#f5f3ff"] { background:rgba(139,92,246,.22) !important; color:var(--fw-text) !important; }',
 		'.fw-root *, .fw-root *::before, .fw-root *::after { box-sizing:border-box; }',
 		'.fw-header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px; }',
 		'.fw-tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }',
 		'.fw-tabs .btn { min-height:34px; font-weight:600; }',
 		'.fw-kpi-grid { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:12px; margin-bottom:14px; }',
-		'.fw-kpi-card { min-width:0; background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:14px 16px; }',
-		'.fw-kpi-val { font-size:clamp(19px, 1.45vw, 26px); font-weight:700; color:#0f172a; font-variant-numeric:tabular-nums; line-height:1.2; }',
-		'.fw-toolbar { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:10px 16px; margin-bottom:14px; }',
+		'.fw-kpi-card { min-width:0; background:var(--fw-card); border:1px solid var(--fw-border); border-radius:10px; padding:14px 16px; }',
+		'.fw-kpi-val { font-size:clamp(19px, 1.45vw, 26px); font-weight:700; color:var(--fw-text) !important; font-variant-numeric:tabular-nums; line-height:1.2; }',
+		'.fw-toolbar { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; background:var(--fw-card); border:1px solid var(--fw-border); border-radius:10px; padding:10px 16px; margin-bottom:14px; }',
 		'.fw-toolbar-controls { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }',
 		'.fw-active-body { display:flex; flex-wrap:nowrap; gap:6px; align-items:flex-start; width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; }',
 		'.fw-dual-body { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:16px; align-items:start; }',
@@ -204,7 +236,7 @@ function ensureResponsiveCss() {
 		'.fw-sec-tri { display:grid; grid-template-columns:1.35fr 1fr 1fr; gap:20px; padding-top:4px; }',
 		'.fw-table-wrap { width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; }',
 		'.fw-table-wrap table { width:100%; min-width:560px; }',
-		'.fw-modal-dialog { background:#fff; color:#1e293b; border-radius:12px; width:min(860px, 95vw); max-height:86vh; display:flex; flex-direction:column; box-shadow:0 20px 50px rgba(0,0,0,.25); }',
+		'.fw-modal-dialog { background:var(--bg, var(--background-color-high, #fff)); color:var(--text, var(--text-color-highest, inherit)); border:1px solid var(--border-color, rgba(128,128,128,0.28)); border-radius:12px; width:min(860px, 95vw); max-height:86vh; display:flex; flex-direction:column; box-shadow:0 20px 50px rgba(0,0,0,.35); }',
 
 		/* 32-inch 4K / Ultrawide (>= 2400px) */
 		'@media (min-width: 2400px) {',
@@ -334,9 +366,7 @@ function flowTipRows(a) {
 
 function ensureFlowTip() {
 	if (_flowTipEl && _flowTipEl.parentNode) return _flowTipEl;
-	var tip = E('div', {
-		style: 'position:fixed;display:none;z-index:99999;background:#fff;border:1px solid #e2e8f0;border-radius:12px;box-shadow:0 12px 34px rgba(15,23,42,.18);padding:11px 16px 12px;min-width:236px;max-width:320px;font-size:12.5px;line-height:1.85;color:#334155;pointer-events:none;'
-	});
+	var tip = E('div', { class: 'fw-tooltip' });
 	document.body.appendChild(tip);
 	_flowTipEl = tip;
 	return tip;
@@ -347,13 +377,13 @@ function renderFlowTip(a) {
 	var rows = flowTipRows(a);
 	if (!rows) { tip.style.display = 'none'; return false; }
 	tip.innerHTML = '';
-	tip.appendChild(E('div', { style: 'display:flex;align-items:center;gap:6px;font-weight:700;color:#0f172a;font-size:13px;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid #f1f5f9;' }, [
+	tip.appendChild(E('div', { class: 'fw-tooltip-title' }, [
 		appIcon(a.app, 18), E('span', {}, a.app)
 	]));
 	rows.forEach(function(r) {
 		tip.appendChild(E('div', { style: 'display:flex;justify-content:space-between;gap:18px;white-space:nowrap;' }, [
-			E('span', { style: 'color:#94a3b8;flex:0 0 auto;' }, r[0]),
-			E('span', { style: 'color:#0f172a;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;' }, r[1])
+			E('span', { class: 'fw-tooltip-k' }, r[0]),
+			E('span', { class: 'fw-tooltip-v' }, r[1])
 		]));
 	});
 	tip.style.display = 'block';
@@ -506,16 +536,41 @@ return view.extend({
 	secData: null,
 
 	load: function() {
-		return Promise.all([
-			callStatus(),
-			callListApps(),
-			callGetLogs(),
-			callSecurityLogs(1)
-		]);
+		/* Ultra-fast first paint: only load `status` (~5ms zero-Python fast path),
+		   then lazily prefetch signatures/logs/security_logs in the background! */
+		return callStatus().then(function(st) {
+			return [st || {}, null, null, null];
+		});
+	},
+
+	_ensureTabData: function(tab) {
+		var self = this;
+		if (tab === 'signatures' && (!this.appsData || !this.logsData)) {
+			if (this._loadingSig) return;
+			this._loadingSig = true;
+			Promise.all([
+				this.appsData ? Promise.resolve(this.appsData) : callListApps(),
+				this.logsData ? Promise.resolve(this.logsData) : callGetLogs()
+			]).then(function(r) {
+				self.appsData = r[0] || {};
+				self.logsData = r[1] || {};
+				self._loadingSig = false;
+				if (self.activeTab === 'signatures') self.rerenderTabs();
+			}).catch(function() { self._loadingSig = false; });
+		} else if (tab === 'firewall' && !this.secData) {
+			if (this._loadingSec) return;
+			this._loadingSec = true;
+			callSecurityLogs(this.secDays || 1).then(function(res) {
+				self.secData = res || {};
+				self._loadingSec = false;
+				if (self.activeTab === 'firewall') self.rerenderTabs();
+			}).catch(function() { self._loadingSec = false; });
+		}
 	},
 
 	switchTab: function(tab) {
 		this.activeTab = tab;
+		this._ensureTabData(tab);
 		this.rerenderTabs();
 	},
 
@@ -649,7 +704,7 @@ return view.extend({
 
 		// 第三块：按识别分层统计流量占比（与 KPI 识别率同一窗口）
 		var _layerShort = {
-			payload_ac: 'AC 字节特征', tls_ja3: 'TLS 指纹', http_ua: 'HTTP/UA',
+			payload_ac: 'AC 字节特征', tls_ja3: 'TLS JA4 / 证书指纹', http_ua: 'HTTP/UA',
 			l7_proto: '七层协议', flow_profile: '流量形态', peer_p2p: '对端关联',
 			ip_cidr: '专属 IP', port: '服务端口', domain_opt: '域名辅助', unknown: '未识别'
 		};
@@ -1236,7 +1291,7 @@ return view.extend({
 				]);
 			})) : E('div', { style: 'font-size:12.5px;color:#94a3b8;margin-bottom:16px;' }, '暂无自定义域名规则'),
 
-			E('h4', { style: 'margin:10px 0 10px 0;font-size:15px;' }, '3. 无上限报文字节 / JA3 / 网段特征批量编译（AC 自动机，无长度与数量限制）'),
+			E('h4', { style: 'margin:10px 0 10px 0;font-size:15px;' }, '3. 无上限报文字节 / JA4 / 证书 / 网段特征批量编译（AC 自动机，无长度与数量限制）'),
 			E('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:10px;' }, [
 				inId, inName, inCatId, inCatName
 			]),
@@ -2086,26 +2141,32 @@ return view.extend({
 
 		this.tabBody.innerHTML = '';
 		if (this.activeTab === 'overview')
-			this.tabBody.appendChild(this.renderOverviewTab(this.lastData));
+			this.tabBody.appendChild(this.renderOverviewTab(this.lastData || {}));
 		else if (this.activeTab === 'signatures')
-			this.tabBody.appendChild(this.renderSignaturesTab(this.lastData, this.appsData, this.logsData));
+			this.tabBody.appendChild(this.renderSignaturesTab(this.lastData || {}, this.appsData || {}, this.logsData || {}));
 		else if (this.activeTab === 'policies')
-			this.tabBody.appendChild(this.renderPoliciesTab(this.lastData));
+			this.tabBody.appendChild(this.renderPoliciesTab(this.lastData || {}));
 		else
-			this.tabBody.appendChild(this.renderFirewallTab(this.lastData, this.secData));
+			this.tabBody.appendChild(this.renderFirewallTab(this.lastData || {}, this.secData || {}));
 	},
 
 	render: function(loaded) {
 		var self = this;
 		ensureResponsiveCss();
 		this.lastData = (loaded && loaded[0]) || {};
-		this.appsData = (loaded && loaded[1]) || {};
-		this.logsData = (loaded && loaded[2]) || {};
-		this.secData = (loaded && loaded[3]) || {};
+		this.appsData = (loaded && loaded[1]) || null;
+		this.logsData = (loaded && loaded[2]) || null;
+		this.secData = (loaded && loaded[3]) || null;
 
 		this.tabBar = E('div', { class: 'fw-tabs' });
 		this.tabBody = E('div');
 		this.rerenderTabs();
+
+		/* Silent background prefetch after first paint so switching tabs is instant too */
+		setTimeout(function() {
+			if (!self.appsData || !self.logsData) self._ensureTabData('signatures');
+			if (!self.secData) self._ensureTabData('firewall');
+		}, 350);
 
 		poll.add(function() {
 			// Skip background DOM replace if user is typing or hovering over active-apps strip
@@ -2152,7 +2213,7 @@ return view.extend({
 		}, liveMs);
 
 		var isDark = detectDarkMode();
-		return E('div', { class: 'cbi-map fw-root' + (isDark ? ' fw-dark' : '') }, [
+		var rootEl = E('div', { class: 'cbi-map fw-root' + (isDark ? ' fw-dark' : '') }, [
 			E('div', { class: 'fw-header' }, [
 				E('h2', { style: 'margin:0;' }, '流控防火墙 · FlowWall'),
 				E('span', {
@@ -2162,12 +2223,23 @@ return view.extend({
 					? '● flowwalld 引擎运行中'
 					: '● 守护进程未启动')
 			]),
-			E('div', { class: 'cbi-map-descr', style: 'margin-bottom:12px;' },
-				'集应用时长/流量可视化、无上限持续自进化特征库、终端活跃应用与一键禁网管控、以及 Gately + banIP 双防线安全监控于一体。'
+			E('div', { class: 'cbi-map-descr', style: 'margin-bottom:12px;color:var(--fw-muted);' },
+				'集应用时长/流量可视化、无上限持续自进化特征库、终端活跃应用与一键禁网管控、以及原生安全防线与日志监控于一体。'
 			),
 			this.tabBar,
 			this.tabBody
 		]);
+		var syncTheme = function() {
+			rootEl.classList.toggle('fw-dark', detectDarkMode());
+		};
+		requestAnimationFrame(syncTheme);
+		try {
+			var mo = new MutationObserver(syncTheme);
+			mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-darkmode', 'style'] });
+			if (document.body) mo.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-darkmode', 'style'] });
+			if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncTheme);
+		} catch (e) {}
+		return rootEl;
 	},
 
 	handleSaveApply: null,

@@ -389,8 +389,15 @@ def main() -> None:
         elif method == "list_apps":
             res = rpc_list_apps()
         elif method == "get_logs":
-            sdb = SignatureDatabase(CONFIG_DIR)
-            res = {"lines": AutoLearner(CONFIG_DIR, DATA_DIR, sdb).get_logs(150)}
+            log_p = os.path.join(DATA_DIR, "updater.log")
+            lines = []
+            try:
+                if os.path.exists(log_p):
+                    with open(log_p, "r", encoding="utf-8", errors="ignore") as f:
+                        lines = [ln.rstrip("\r\n") for ln in f.readlines()[-150:]]
+            except Exception:
+                pass
+            res = {"lines": lines}
         elif method == "security_logs":
             res = collect_separated_security_logs(int(payload.get("days") or 1))
         elif method == "nft_preview":
@@ -573,7 +580,13 @@ def main() -> None:
         else:
             res = {"ok": False, "message": f"Unknown method: {method}"}
 
-        print(json.dumps(res, ensure_ascii=False))
+        # Invalidate zero-Python status_rpc cache on any mutating call so UI sees fresh state immediately
+    if method not in ("status", "live", "list_apps", "get_logs", "security_logs", "nft_preview"):
+        try:
+            os.remove("/tmp/flowwall/status_rpc.json")
+        except OSError:
+            pass
+    print(json.dumps(res, ensure_ascii=False))
 
 
 if __name__ == "__main__":
