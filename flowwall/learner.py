@@ -321,6 +321,27 @@ class AutoLearner:
             return True
 
         # ------------------------------------------------------------------
+        # Track 0: FlowWall-native live L7 sniffer dedicated public IPs
+        #          (works on ANY clean OpenWrt router with ZERO ntopng/OpenClash/dnsq.log!)
+        # ------------------------------------------------------------------
+        native_cand_p = "/tmp/flowwall/native_learn_candidates.json"
+        if os.path.exists(native_cand_p):
+            try:
+                nc = json.load(open(native_cand_p, "r", encoding="utf-8"))
+                for row in (nc.get("dedicated_ips") or []):
+                    if not isinstance(row, list) or len(row) < 3:
+                        continue
+                    sip, anm, acat = str(row[0]), str(row[1]), str(row[2])
+                    if not anm or anm == "未识别" or self._is_shared_infra(anm):
+                        continue
+                    cidr_c = self._is_public_unicast(sip)
+                    if cidr_c:
+                        if _add_learned_sig(anm, "auto_learned", acat or "自学习特征", "cidr", cidr_c):
+                            added_nondom += 1
+            except Exception:
+                pass
+
+        # ------------------------------------------------------------------
         # Track 1 & 2: Harvest live ntopng L7 protocols + dedicated server CIDRs
         # ------------------------------------------------------------------
         ntop_rows = live_ntop_flows
@@ -412,7 +433,7 @@ class AutoLearner:
         self._save_auto_doc(doc)
         self.sigdb.reload(force=True)
 
-        # Count totals in auto_learned.json
+        # Count totals in auto_learned.json + l7fp_learned.json (JA3/JA4/JA4_CTX)
         tot_nondom = 0
         tot_dom = 0
         for a in apps_list:
@@ -422,6 +443,14 @@ class AutoLearner:
                         tot_dom += 1
                     else:
                         tot_nondom += 1
+        l7fp_p = getattr(self.sigdb, "l7fp_learned_path", os.path.join(self.config_dir, "signatures", "l7fp_learned.json"))
+        if os.path.exists(l7fp_p):
+            try:
+                l7d = json.load(open(l7fp_p, "r", encoding="utf-8"))
+                for a in (l7d.get("apps") or []):
+                    tot_nondom += len(a.get("signatures") or [])
+            except Exception:
+                pass
 
         st = self.load_state()
         st["last_learn_ts"] = int(time.time())

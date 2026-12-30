@@ -446,8 +446,8 @@ class FlowWallDaemon:
         self._af_host_cache = out
 
     def maybe_learn_l7fp(self, now: float) -> None:
-        """把高纯度专属 JA3 指纹写入 l7fp_learned.json，并自动剔除跨应用共享 JA3（防止 A→B 劫持）。"""
-        if now - self._ja3_learn_ts < 120.0:
+        """把高纯度专属 JA3/JA4/JA4_CTX 指纹写入 l7fp_learned.json，并自动剔除跨应用共享指纹（防止 A→B 劫持）。"""
+        if now - self._ja3_learn_ts < 60.0:
             return
         if not self._ja3_votes and not self._ja4_votes and not self._ja4_ctx_votes:
             return
@@ -538,7 +538,7 @@ class FlowWallDaemon:
                 if isinstance(sig, dict) and sig.get("type") in ("ja4", "ja4_ctx"):
                     existing_j4.add((sig.get("type"), str(sig.get("value", "")).lower()))
 
-        for stype, pool, min_votes in (("ja4", self._ja4_votes, 8), ("ja4_ctx", self._ja4_ctx_votes, 6)):
+        for stype, pool, min_votes in (("ja4", self._ja4_votes, 4), ("ja4_ctx", self._ja4_ctx_votes, 3)):
             for fp_key, votes in sorted(pool.items(), key=lambda kv: -sum(kv[1].values()))[:300]:
                 fp_low = fp_key.lower()
                 total = sum(votes.values())
@@ -1453,6 +1453,45 @@ class FlowWallDaemon:
             with open(rpc_tmp, "w", encoding="utf-8") as f:
                 json.dump(snap, f, ensure_ascii=False)
             os.replace(rpc_tmp, rpc_p)
+        except Exception:
+            pass
+        # Publish full 2,670+ app catalog once per sigdb reload so Tab 3 can search ALL apps in 3ms!
+        cat_p = os.path.join(self.runtime_dir, "app_catalog.json")
+        sig_ver = getattr(self.sigdb.engine, "compiled_at", 0)
+        if not os.path.exists(cat_p) or getattr(self, "_catalog_ver", None) != sig_ver:
+            try:
+                eng = self.sigdb.engine
+                seen_n = {}
+                for aid, info in eng.apps.items():
+                    nm = str(info.get("name") or "").strip()
+                    if not nm or nm == "未识别":
+                        continue
+                    ct = str(eng.categories.get(info.get("category"), info.get("category")) or "其他")
+                    if nm in self.sigdb.aliases:
+                        nm, ct = self.sigdb.aliases[nm]
+                    pr = int(info.get("priority") or 0)
+                    if nm not in seen_n or pr > seen_n[nm][0]:
+                        seen_n[nm] = (pr, ct)
+                rows = [[nm, v[1]] for nm, v in sorted(seen_n.items(), key=lambda kv: (-kv[1][0], kv[0]))]
+                cat_tmp = cat_p + ".tmp"
+                with open(cat_tmp, "w", encoding="utf-8") as f:
+                    json.dump({"apps": rows}, f, ensure_ascii=False, separators=(",", ":"))
+                os.replace(cat_tmp, cat_p)
+                self._catalog_ver = sig_ver
+            except Exception:
+                pass
+        # Export FlowWall-native dedicated public IP candidates so AutoLearner works on EVERY
+        # clean OpenWrt router without requiring ntopng, OpenClash, AdGuardHome, or dnsq.log!
+        cand_p = os.path.join(self.runtime_dir, "native_learn_candidates.json")
+        try:
+            cands = []
+            for ip_s, (anm, acat, ts_seen) in list(self._dedicated_ip.items())[:500]:
+                if ip_s not in self._shared_ips and now - ts_seen <= 3600.0 and anm not in AGGREGATE_CDN_APPS:
+                    cands.append([ip_s, anm, acat])
+            cand_tmp = cand_p + ".tmp"
+            with open(cand_tmp, "w", encoding="utf-8") as f:
+                json.dump({"t": int(now), "dedicated_ips": cands}, f, ensure_ascii=False, separators=(",", ":"))
+            os.replace(cand_tmp, cand_p)
         except Exception:
             pass
         return snap
