@@ -17,6 +17,26 @@
 
 ---
 
+## [v2.4.0-1] - 2026-12-30
+
+### 🐛 修复 (Fixed)
+- **彻底修复干净 OpenWrt 路由器上「本地自学习始终 +0 条」的问题**（`daemon.py`、`learner.py`）：
+  - **根因**：此前 `AutoLearner` 的 3 条学习轨道分别依赖 `ntopng`、`OpenClash` 和 `/tmp/dnsq.log / AdGuardHome`，普通未装这些插件的干净路由器一运行就全是 `+0 条`，且统计漏算了 `l7fp_learned.json`（JA3/JA4/JA4_CTX）。
+  - **修复**：新增 **Track 0 原生自学习轨道** —— 守护进程直接导出 FlowWall 内置 `AF_PACKET` 七层抓包确认的专属公网 `/32` IP（`/tmp/flowwall/native_learn_candidates.json`），零外部插件依赖即可全自动自学习；同时将 `l7fp_learned.json` 计入自学习总规模，并把 JA4 / `ja4_ctx` 学习周期优化至 60 秒（纯度仍严格 ≥95%）。
+
+### ✨ 新增 (Added)
+- **「应用管控」页（原「应用动作与流控」）新增「全库 2,300+ 应用实时搜索与一键管控」**（`daemon.py`、`luci.flowwall`、`index.js`）：新增零 Python 8ms `app_catalog` 目录接口，输入任意应用名即可实时检索整个特征库，哪怕当天未产生流量也能提前对全网或指定终端一键禁网/恢复。
+- **重绘官方风格矢量图标**（`icons.js`）：为 `Google Play`（四色官方三角棱镜）、`Emby / Jellyfin 影音`（官方绿色菱形播放标）、`华为智慧生活`（官方蓝色智慧家居屋顶+Wi-Fi标）、`Hamachi`（官方蓝色三节点三角标）、`WebSocket通信`（双向全双工箭头）与 `重庆本地服务` 升级高辨识度矢量图标。
+- **顶部状态栏新增作者 Telegram 联系方式胶囊**（`index.js`）：在「flowwalld 引擎运行中」左侧展示带纸飞机 SVG 图标的 `@DsFirewall` 快捷链接（亮/暗主题自适应）。
+- **新增「WorkBuddy」AI 助手特征与图标**（`builtin.json`、`icons.js`），并补充 `rt.turns.goog` 与 `ttplayer` User-Agent 特征。
+- **Nginx `Cache-Control: no-cache` 防浏览器旧缓存机制 + 升级自动清理残留**（`build-ipk.sh`、`postinst`）：打包全局归一化 `755/644` 权限（零 `600/700` 权限），升级时自动清理旧 `.bak*`、`__pycache__` 和 LuCI 缓存，并自动配置 nginx `no-cache` 彻底避免 Edge/Chrome 卡旧版 JS。
+
+### ⚡ 优化 (Improved)
+- **重构「应用管控」终端监控布局为「单卡片 + 终端下拉切换器」**（`index.js`），并升级首页第 4 张 KPI 卡片为 **`安全防线（拦截 / 封禁 / 威胁库）`** 斜杠分项展示。
+- **全库重复与大小写碎片应用名大清洗**（`sigdb.py`）：统一归并 Google（14 项 → `Google服务`）、Microsoft（`Microsoft / Microsoft 365 / Azure云服务 → Microsoft / M365`、`windows更新 → Windows更新`、`微软Bing → Bing搜索`、`MSN → MSN资讯`、`Teams/Skype → Microsoft Teams`）、GitHub、华为云、Apple、阿里/腾讯/百度/字节/Cloudflare 等 55+ 项重复马甲，保留全部核心独立应用。
+
+---
+
 ## [v2.3.0-1] - 2026-12-30
 
 ### ✨ 新增 (Added)
