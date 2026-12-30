@@ -386,6 +386,8 @@ def main() -> None:
             res = rpc_status()
         elif method == "live":
             res = rpc_live()
+        elif method == "app_catalog":
+            res = read_json("/tmp/flowwall/app_catalog.json", {"apps": []})
         elif method == "list_apps":
             res = rpc_list_apps()
         elif method == "get_logs":

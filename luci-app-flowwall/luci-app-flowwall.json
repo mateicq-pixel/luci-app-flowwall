@@ -6,6 +6,7 @@
 				"luci.flowwall": [
 					"status",
 					"live",
+					"app_catalog",
 					"list_apps",
 					"get_logs",
 					"security_logs",

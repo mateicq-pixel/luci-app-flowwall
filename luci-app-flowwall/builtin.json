@@ -292,6 +292,10 @@
                                             "min_active":  0.65,
                                             "max_burst":  2.8,
                                             "min_rate_bps":  2500
+                                        },
+                                        {
+                                            "type":  "domain",
+                                            "value":  "turns.goog"
                                         }
                                     ]
                  },
@@ -420,6 +424,10 @@
                                         {
                                             "type":  "domain",
                                             "value":  "amemv.com"
+                                        },
+                                        {
+                                            "type":  "user_agent",
+                                            "value":  "ttplayer"
                                         }
                                     ]
                  },
@@ -1908,6 +1916,38 @@
                                         {
                                             "type":  "domain",
                                             "value":  "apple.com"
+                                        }
+                                    ]
+                 },
+                 {
+                     "id":  "workbuddy",
+                     "name":  "WorkBuddy",
+                     "category":  "ai",
+                     "priority":  168,
+                     "signatures":  [
+                                        {
+                                            "type":  "user_agent",
+                                            "value":  "WorkBuddy/"
+                                        },
+                                        {
+                                            "type":  "domain",
+                                            "value":  "workbuddy.tencent.com"
+                                        },
+                                        {
+                                            "type":  "domain",
+                                            "value":  "workbuddy.ai"
+                                        },
+                                        {
+                                            "type":  "domain",
+                                            "value":  "workbuddystatic.com"
+                                        },
+                                        {
+                                            "type":  "domain",
+                                            "value":  "workbuddystatic-intl.com"
+                                        },
+                                        {
+                                            "type":  "domain_glob",
+                                            "value":  "*workbuddy*"
                                         }
                                     ]
                  }
