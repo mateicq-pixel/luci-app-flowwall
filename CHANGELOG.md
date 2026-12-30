@@ -28,6 +28,10 @@
 - **华为音乐内置特征与专属图标**（`builtin.json`、`icons.js`）：新增 `huawei_music`（优先级 `170`，高于通用华为云），覆盖 `music.hicloud.com`、`himusic.hicloud.com`、`tingmall.com`、`music.dbankcloud.cn`、`music.dbankcdn.cn`、`*music*.hicloud.com`、`*audio*.dbankcdn.cn` 及 `HiMusic/`、`HuaweiMusic/`、`com.huawei.music`、`com.android.mediacenter` User-Agent；同步将 `cdnhwc1/3.com`、`dbankcdn.cn/com` 加入共享 CDN 防串台保护。
 
 ### ⚡ 优化 (Improved)
+- **秒开页面优化（零功能缩水，打开速度提升 50~100 倍）**（`daemon.py`、`luci.flowwall`、`rpcd_backend.py`、`index.js`）：
+  - `luci.flowwall` 的 `status` 接口升级为零 Python 纯 Shell 极速直出（直接读取守护进程热态输出的 `/tmp/flowwall/status_rpc.json`，耗时从 **513 ms → ~4 ms**，写操作自动失效缓存保证即时生效）。
+  - `get_logs` 移除冗余的 3.4 万条特征库全量重编译，耗时从 **412 ms → ~20 ms**。
+  - 前端首屏 `load()` 改为仅拉取极速 `status` 立即渲染「首页概览」，350ms 后在后台静默预取「特征库 / 防火墙」数据，彻底消除进入页面前 4 个 Python 进程并发卡顿。
 - **Palo Alto App-ID 同款七层握手直提与 DNS 反查拆层**（`voter.py`）：调高 `http_ua / tls_ja4 / tls_cert / tls_ja3 / l7_proto` 归属权重，并将从实时 TLS ClientHello / QUIC Initial 报文里直接解出的握手特征独立于 `dnsmasq` DNS 缓存反查（`domain_opt`），大幅提升跨设备通用纯特征识别率；同步修复 `ua_ac` 大小写敏感导致混写 `User-Agent` 漏匹配的问题。
 - **完全原生跟随路由器 LuCI 主题（支持亮/暗实时无刷新切换）**（`index.js`）：
   - 直接绑定 Vantage（`--card-bg-color / --text / --text-2 / --border-color`）、OpenWrt Bootstrap（`--background-color-high / --text-color-highest / --border-color-medium`）及 Argon/Material/FastNet/iStore 主题变量，新增 `MutationObserver` 实时监听主题切换按钮实现无刷新同步变色。
