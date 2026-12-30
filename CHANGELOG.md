@@ -17,6 +17,26 @@
 
 ---
 
+## [v2.5.0-1] - 2026-12-30
+
+### ✨ 新增 (Added)
+- **软件在线检查更新 + 手动/自动双模式升级**（`flowwall/updater.py`、`rpcd_backend.py`、`flowwall-ctl`、`luci.flowwall`、`index.js`）：
+  - 在「特征库」页新增「软件版本与在线更新」面板，支持自由切换 **手动更新（默认，按需点击）** 或 **自动更新（每天 04:50 静默拉取升级）**。
+  - 支持 GitHub 直连 + 国内加速镜像（`ghfast.top` / `gh-proxy.com`）自动回退，100% 适配 `python3-light`（零 `urllib/ssl` 依赖），下载后严格校验 `.ipk` 包体结构（`debian-binary` / `control.tar.gz` / `data.tar.gz`）防残包覆盖，并在后台独立会话安全安装重启。
+
+### ⚡ 优化 (Improved)
+- **底层 DPI 引擎稳定性与精准度全面加固**（`sniffer.py`、`voter.py`、`sigdb.py`、`enforcer.py`、`learner.py`、`daemon.py`）：
+  - `sniffer.py` 新增 `merge_l7_meta()` 增量合并后续报文解出的 TLS 证书/SPLT/具体协议字段，避免泛化协议标签覆盖具体协议。
+  - `voter.py` 对 `l7_proto` 投票去重，并在共享域名多候选冲突时优先采信 `payload_ac / http_ua / l7_proto` 强证据；`daemon.py` 禁止共享域名反杀已确认的具体应用。
+  - `sigdb.py` 将 `ja4_prefix_map` 按前缀长度倒序匹配（最长前缀优先）并优先命中精确 `ja4_map`。
+  - `enforcer.py` 单机限速补齐 **IPv6 (`ip6 saddr/daddr`)** 支持，为 `nft` 命令增加超时异常保护，并对 `_applied_endpoints` 增加 `4096` 上限与过期淘汰防内存增长。
+  - `learner.py` 移除与守护进程并发冲突的重复 `flowwall-learn` cron 任务。
+
+### 🐛 修复 (Fixed)
+- **修复华为云广州 `110.41.0.0/16` UDP 流量被旧版 nDPI 误判为 `Hamachi` 的问题**（`builtin.json`），并将 `turns.goog` 从 `实时音视频通话 (RTC)` 修正归入 `Google服务`。
+
+---
+
 ## [v2.4.0-1] - 2026-12-30
 
 ### 🐛 修复 (Fixed)
