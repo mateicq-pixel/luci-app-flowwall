@@ -855,22 +855,26 @@ return view.extend({
 		var wanSummary = '';
 		if (wan) {
 			var missing = Number(_rl.unsampled_bytes || 0);
-			var covPct = _rl.wan_coverage_pct != null ? Number(_rl.wan_coverage_pct).toFixed(1) + '%' : '100.0%';
+			var excess = Number(_rl.excess_bytes || 0);
+			var covPct = _rl.wan_coverage_pct != null ? Number(_rl.wan_coverage_pct).toFixed(1) + '%' : '—';
 			var since = new Date(wan.since * 1000);
 			var pad = function(n) { return ('0' + n).slice(-2); };
 			var span = wan.complete ? period : '自 ' + (since.getMonth()+1) + '/' + since.getDate() + ' ' +
 				pad(since.getHours()) + ':' + pad(since.getMinutes()) + ' 起';
+			var diffText = excess > 0
+				? ('采样超出 ' + fmtBytes(excess) + '（比值 ' + covPct + '）')
+				: (missing > 0 ? ('待核实差额 ' + fmtBytes(missing) + '（比值 ' + covPct + '）') : ('比值 ' + covPct));
+			var diffStyle = excess > 0 ? 'color:#d97706;font-weight:600;' : (missing === 0 ? 'color:#16a34a;font-weight:600;' : 'color:var(--fw-muted);');
 			wanSummary = E('div', {
 				style: 'display:flex;align-items:center;flex-wrap:wrap;gap:6px 20px;margin:12px 0 0;padding:10px 14px;border:1px solid var(--fw-border);border-radius:10px;font-size:13px;background:var(--fw-card);font-variant-numeric:tabular-nums;',
-				title: 'WAN 口硬件计数与 FlowWall 全量应用采集（含 OpenClash 代理、VPN 及路由器本机出站）的实时对比。'
+				title: '比较同一时段的出口实测流量与应用采样。已统计的代理与 DIRECT 流量不会再次计入应用总量。'
 			}, [
-				E('strong', {}, 'WAN 总流量 ' + wanSize(wan.total)),
+				E('strong', {}, 'WAN 实测 ' + wanSize(wan.total)),
 				E('span', {}, wan.dev + ' · ' + span),
 				E('span', {}, '↓ ' + wanSize(wan.down) + '　↑ ' + wanSize(wan.up)),
-				E('strong', {}, '应用总流量 ' + fmtBytes(sampled)),
-				E('span', { style: 'color:' + (missing === 0 ? '#16a34a;font-weight:600;' : 'var(--fw-muted);') },
-					missing > 0 ? ('WAN 覆盖 ' + covPct + ' · 差额 ' + fmtBytes(missing)) : ('WAN 覆盖 ' + covPct)),
-				E('span', {}, '未识别 ' + fmtBytes(_rl.unknown_bytes))
+				E('strong', {}, '应用采样 ' + fmtBytes(sampled)),
+				E('span', { style: diffStyle }, diffText),
+				E('span', {}, '应用未识别 ' + fmtBytes(_rl.unknown_bytes))
 			]);
 		}
 

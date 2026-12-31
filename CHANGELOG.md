@@ -17,6 +17,18 @@
 
 ---
 
+## [v2.5.6-1] - 2026-12-31
+
+### 🐛 修复 (Fixed)
+- **彻底消除 OpenClash DIRECT 代连与代理外层隧道引发的“采样超出 WAN”双重统计**（`daemon.py`）：
+  - **根因 1**：OpenClash 转发 `DIRECT` 流量时，LAN 终端侧（`PC -> Fake-IP`）和路由器侧（`wan_ip -> 目标 IP`）同时出现在 `conntrack`，旧逻辑未排除 `DIRECT` 目标 IP，导致直连流被重复计入「路由器本机」；
+  - **根因 2**：按单次轮询 tick 做 `max(0, 外层VPS - 内层应用)` 在 3 秒轮询时间错位下会只累计正差，造成外层与内层先后各记一次（采样超出 WAN 54.92 MiB）；
+  - **修复**：同时跟踪 OpenClash `proxy` 与 `DIRECT` 目标 IP 集合（30 分钟滚动缓存），OpenClash 运行时路由器 `wan_ip` 出站仅统计纯本机原生服务（SSH/DNS/NTP/WireGuard），绝不重复叠加代理外层与 DIRECT 代连；仅将 OpenClash 自身无 LAN 终端的内部连接（`sourceIP == ""`）按连接 ID 增量精准归入 `OpenClash`（零双计）。
+- **对齐 WAN 流量对账有符号差额与比值展示**（`daemon.py`、`index.js`）：
+  - 保留真实「采样与 WAN 比值」（超过 100% 不再封顶掩盖），正差显示「待核实差额」、负差明确标黄提示「采样超出」，且不再隐藏采样识别率。
+
+---
+
 ## [v2.5.5-1] - 2026-12-31
 
 ### ✨ 新增 (Added)
