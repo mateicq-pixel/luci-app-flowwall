@@ -17,6 +17,20 @@
 
 ---
 
+## [v2.5.3-1] - 2026-12-31
+
+### ✨ 新增 (Added)
+- **DeepSeek / OpenAI 兼容 AI 自动学习补全规则模块**（`flowwall/ai_learner.py`、`sigdb.py`、`learner.py`、`flowwall-ctl`、`rpcd_backend.py`、`luci.flowwall`、`luci-app-flowwall.json`、`index.js`）：
+  - 在「特征库」页新增「🤖 AI 智能学习补全」面板，支持任意用户填入自己的 DeepSeek 或 OpenAI 兼容 API Key（仅存本机 `/etc/flowwall/ai_config.json` `0600` 权限，绝不打包外泄）；
+  - 支持 **每 24 小时自动定时学习**（`flowwall-ctl ai-learn`）与 **页面一键手动运行**，自动分析最近 24h 未识别域名并创建应用/补全高置信度特征写入 `ai_learned.json`（内置防幻觉与共享 CDN 护栏 + 更新前自动快照 + 秒级热重载）。
+- **全球 Speedtest / 测速节点全自动识别**（`builtin.json`、`matcher.py`、`sigdb.py`）：支持全球任意运营商托管测速节点（如 `ookla-speedtest.hgconair.hgc.com.hk`、`speedtest.three.com.hk`、`speedtest.dropmail.icu`、`*.ooklaserver.net`、`cdn.ziffstatic.com`、`speed.cloudflare.com` 及 Ookla TCP/8080 载荷特征），并统一归一为 `Speedtest`。
+
+### 🐛 修复 (Fixed)
+- **补齐 LuCI RPCD ACL 权限白名单**（`luci-app-flowwall.json`）：新增 `lookup_app_sigs`、`get_ai_config`、`save_ai_config`、`run_ai_learn` 权限声明，彻底解决网页端调用「自动联网获取特征」与「AI 自动学习」被 `rpcd` 拦截的问题。
+- **未识别历史明细实时自动消隐**（`daemon.py`）：新增规则或 AI 学习入库后，历史未识别明细中已命中新规则的域名立刻自动隐藏，无需手动重置统计。
+
+---
+
 ## [v2.5.2-1] - 2026-12-31
 
 ### ✨ 新增 (Added)
