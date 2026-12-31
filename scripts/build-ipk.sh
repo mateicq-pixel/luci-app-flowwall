@@ -3,7 +3,7 @@
 set -eu
 
 ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-VERSION="2.5.0-1"
+VERSION="2.5.5-1"
 PKG_NAME="luci-app-flowwall"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

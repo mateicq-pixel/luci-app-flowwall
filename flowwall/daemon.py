@@ -29,6 +29,7 @@ from .enforcer import PolicyEnforcer, UnifiedFirewallCollector
 from .learner import AutoLearner
 from .sniffer import L7Sniffer
 from .sigdb import SignatureDatabase
+from .updater import get_installed_version
 
 CONNTRACK_RE = re.compile(
     r"src=(\S+)\s+dst=(\S+)\s+sport=(\d+)\s+dport=(\d+)\s+packets=(\d+)\s+bytes=(\d+)"
@@ -241,6 +242,7 @@ class FlowWallDaemon:
                 self.db.execute("ALTER TABLE hourly_flow ADD COLUMN dur_sec INTEGER DEFAULT 0")
 
         self.started_at = int(time.time())
+        self._pkg_version: str = get_installed_version()
         self.layer_bytes: Dict[str, int] = collections.Counter()
         self._rt_ring: Deque[Tuple[float, str, int]] = collections.deque(maxlen=4000)
         self._wan_mtime = None
@@ -269,6 +271,7 @@ class FlowWallDaemon:
         self._ntop_ts = 0.0
         self._clash_cache: Dict[FlowKey, Tuple[str, str]] = {}
         self._clash_proxy_ips: Set[str] = set()
+        self._clash_proxy_ips_seen: Dict[str, float] = {}
         self._clash_flow_bytes: Dict[Tuple[str, int, int, str], Tuple[int, int]] = {}
         self._prev_clash_bytes: Dict[Tuple[str, int, int, str], Tuple[int, int, float]] = {}
         self._last_in_lan_ts: float = 0.0
@@ -462,19 +465,24 @@ class FlowWallDaemon:
                     net = str(md.get("network") or "").lower()
                     chains = c.get("chains")
                     is_direct = isinstance(chains, list) and chains and str(chains[0]).upper() == "DIRECT"
-                    # Track proxy server IPs used by LAN clients so router_out skips them (zero double-counting!)
-                    if sip and not is_direct:
+                    # Track proxy server IPs used by LAN clients or OpenClash itself (30m rolling TTL)
+                    if not is_direct:
                         rd = str(md.get("remoteDestination") or "").strip()
                         if rd and "." in rd and not rd.startswith(FAKE_IP_PREFIXES):
                             p_ips.add(rd)
-                        try:
-                            sp_i = int(str(md.get("sourcePort") or 0))
-                            dp_i = int(str(md.get("destinationPort") or 0))
-                            if sp_i > 0 and dp_i > 0 and net in ("tcp", "udp"):
-                                c_bytes[(sip, sp_i, dp_i, net)] = (int(c.get("upload") or 0), int(c.get("download") or 0))
-                        except (ValueError, TypeError):
-                            pass
-                self._clash_proxy_ips = p_ips
+                        if sip:
+                            try:
+                                sp_i = int(str(md.get("sourcePort") or 0))
+                                dp_i = int(str(md.get("destinationPort") or 0))
+                                if sp_i > 0 and dp_i > 0 and net in ("tcp", "udp"):
+                                    c_bytes[(sip, sp_i, dp_i, net)] = (int(c.get("upload") or 0), int(c.get("download") or 0))
+                            except (ValueError, TypeError):
+                                pass
+                for ip in p_ips:
+                    self._clash_proxy_ips_seen[ip] = now
+                _pcut = now - 1800.0
+                self._clash_proxy_ips_seen = {ip: ts for ip, ts in self._clash_proxy_ips_seen.items() if ts >= _pcut}
+                self._clash_proxy_ips = set(self._clash_proxy_ips_seen.keys())
                 self._clash_flow_bytes = c_bytes
             else:
                 self._clash_cache = {}
@@ -800,7 +808,7 @@ class FlowWallDaemon:
             return ""
         try:
             out = subprocess.check_output(["ip", "-4", "-o", "addr", "show", "dev", wan_if], text=True, stderr=subprocess.DEVNULL, timeout=2)
-            m = re.search(r"\binet\s+(\d+\.\d+\.\d+\.\d+)/", out)
+            m = re.search(r"\binet\s+(\d+\.\d+\.\d+\.\d+)(?:/|\s+)", out)
             if m:
                 return m.group(1)
         except Exception:
@@ -836,6 +844,13 @@ class FlowWallDaemon:
         tick_dev_apps: set[Tuple[str, str]] = set()
         tick_sec = max(0.05, min(15.0, float(dt)))
         processed = 0
+        vps_tunnel_u = 0
+        vps_tunnel_d = 0
+        clash_app_u = 0
+        clash_app_d = 0
+        vps_sample_dst = ""
+        vps_sample_dport = 443
+        vps_sample_proto = "tcp"
 
         for line in lines:
             m = CONNTRACK_RE.search(line)
@@ -874,10 +889,11 @@ class FlowWallDaemon:
                     # External inbound tunnel terminating on router WAN IP (e.g. WireGuard / UDP VPN)
                     flow_dir = "wan_vpn"
                 elif wan_ip and src == wan_ip and not dst_lan and (not router_ip or dst != router_ip):
-                    # Router-originated outbound: skip OpenClash proxy server IPs already counted on LAN Fake-IP
+                    # Router-originated outbound: route OpenClash proxy server IPs to net-tunnel reconciliation (zero double-counting!)
                     if dst in self._clash_proxy_ips:
-                        continue
-                    flow_dir = "router_out"
+                        flow_dir = "clash_vps"
+                    else:
+                        flow_dir = "router_out"
                 else:
                     continue
 
@@ -905,19 +921,29 @@ class FlowWallDaemon:
             if du + dd <= 0:
                 continue
 
-            if flow_dir == "out" and dst.startswith(FAKE_IP_PREFIXES) and self._clash_flow_bytes:
-                # Reconcile OpenClash TPROXY/TUN bytes using max(conntrack_delta, clash_delta) — never double-count!
-                ck = (src, sport, dport, proto)
-                cb = self._clash_flow_bytes.get(ck)
-                if cb is not None:
-                    pcb = self._prev_clash_bytes.get(ck)
-                    self._prev_clash_bytes[ck] = (cb[0], cb[1], now)
-                    if pcb is not None and cb[0] >= pcb[0] and cb[1] >= pcb[1]:
-                        c_du, c_dd = cb[0] - pcb[0], cb[1] - pcb[1]
-                        if c_du > du:
-                            du = c_du
-                        if c_dd > dd:
-                            dd = c_dd
+            if flow_dir == "clash_vps":
+                vps_tunnel_u += du
+                vps_tunnel_d += dd
+                if not vps_sample_dst:
+                    vps_sample_dst, vps_sample_dport, vps_sample_proto = dst, dport, proto
+                continue
+
+            if flow_dir == "out" and dst.startswith(FAKE_IP_PREFIXES):
+                if self._clash_flow_bytes:
+                    # Reconcile OpenClash TPROXY/TUN bytes using max(conntrack_delta, clash_delta) — never double-count!
+                    ck = (src, sport, dport, proto)
+                    cb = self._clash_flow_bytes.get(ck)
+                    if cb is not None:
+                        pcb = self._prev_clash_bytes.get(ck)
+                        self._prev_clash_bytes[ck] = (cb[0], cb[1], now)
+                        if pcb is not None and cb[0] >= pcb[0] and cb[1] >= pcb[1]:
+                            c_du, c_dd = cb[0] - pcb[0], cb[1] - pcb[1]
+                            if c_du > du:
+                                du = c_du
+                            if c_dd > dd:
+                                dd = c_dd
+                clash_app_u += du
+                clash_app_d += dd
 
             if flow_dir == "in_lan":
                 self._last_in_lan_ts = now
@@ -1142,7 +1168,7 @@ class FlowWallDaemon:
                     app, cat, layer = "VPN/隧道", "安全与代理", "port"
             elif flow_dir == "router_out" and app == "未识别":
                 if proto == "udp" or dport in (443, 8443, 7844, 51820) or dport >= 10000:
-                    app, cat, layer = "路由器/代理隧道", "安全与代理", "port"
+                    app, cat, layer = ("OpenClash" if self._clash_proxy_ips else "VPN/隧道"), "安全与代理", "l7_proto"
 
             # 共享 CDN 只用于本连接，不反哺设备记忆、指纹、IP 或 /24 关联。
             can_learn = (not shared_host and app != "未识别"
@@ -1278,6 +1304,37 @@ class FlowWallDaemon:
                     if _uh and not _puv[1]:
                         _puv[1] = _uh
                     _puv[3] = now_i
+
+        # Net-tunnel reconciliation for OpenClash VPS proxy tunnels:
+        # Only count max(0, outer_vps_tunnel - inner_clash_apps) as "OpenClash" — ZERO double-counting!
+        net_oc_u = max(0, vps_tunnel_u - clash_app_u)
+        net_oc_d = max(0, vps_tunnel_d - clash_app_d)
+        if net_oc_u + net_oc_d > 0:
+            oc_src = router_ip or wan_ip or "127.0.0.1"
+            oc_app, oc_cat, oc_act, oc_layer = "OpenClash", "安全与代理", "代理隧道", "l7_proto"
+            self.layer_bytes[oc_layer] += net_oc_u + net_oc_d
+            self._rt_ring.append((now, oc_layer, net_oc_u + net_oc_d))
+            ab = self.action_bytes[oc_act]
+            ab[0] += net_oc_u
+            ab[1] += net_oc_d
+            aab = self.app_action_bytes[oc_app][oc_act]
+            aab[0] += net_oc_u
+            aab[1] += net_oc_d
+            dur_inc = tick_sec if (oc_src, oc_app) not in tick_dev_apps else 0.0
+            tick_dev_apps.add((oc_src, oc_app))
+            now_i = int(now)
+            self.app_last_seen[oc_app] = now_i
+            self._remember_app_flow(
+                now_i, oc_src, oc_app, oc_act,
+                int((net_oc_u + net_oc_d) * 8 / max(0.5, tick_sec)),
+                vps_sample_dst or "proxy", vps_sample_proto, 0, vps_sample_dport,
+            )
+            h_bucket = now_i // 3600 * 3600
+            pdb = self.pending_db[(h_bucket, oc_app, oc_cat, oc_act, oc_layer, oc_src)]
+            pdb[0] += net_oc_u
+            pdb[1] += net_oc_d
+            pdb[2] += dur_inc
+            processed += 1
 
         # Preserve recently-seen conntrack entries for 45s so Linux kernel /proc/net/nf_conntrack
         # lockless seq_file read races never cause long-lived flows to be double-counted!
@@ -1816,7 +1873,7 @@ class FlowWallDaemon:
         unk_top = unknown_windows.get("24h") or sorted(self._unknown_flows.values(), key=lambda x: -x["bytes"])[:50]
 
         return {
-            "version": "2.2.0",
+            "version": self._pkg_version,
             "t": int(now),
             "since": self.started_at,
             "zero_oaf": True,
