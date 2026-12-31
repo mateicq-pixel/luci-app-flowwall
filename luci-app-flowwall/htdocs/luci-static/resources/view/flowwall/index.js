@@ -17,9 +17,12 @@ function withWanGap(apps, report) {
 }
 
 function basis(report) {
-	return report && report.wan && report.wan.total > 0
-		? ('采样 ' + fmtBytes(report.total_bytes || 0) + ' · WAN出口 ' + fmtBytes(report.wan.total))
-		: ('应用采样 ' + fmtBytes((report && report.total_bytes) || 0));
+	if (!report) return '应用采样 0 B';
+	if (report.wan && report.wan.total > 0) {
+		var cov = report.wan_coverage_pct != null ? (' · WAN覆盖 ' + Number(report.wan_coverage_pct).toFixed(1) + '%') : '';
+		return '采样 ' + fmtBytes(report.total_bytes || 0) + ' / WAN ' + fmtBytes(report.wan.total) + cov;
+	}
+	return '应用采样 ' + fmtBytes(report.total_bytes || 0);
 }
 
 function wanSize(value) {

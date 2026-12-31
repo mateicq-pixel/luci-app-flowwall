@@ -77,7 +77,7 @@ var BRAND_REGISTRY = [
 	[['onedrive'], ['#0284c7', '#2563eb', '@cloud', '#ffffff']],
 	[['microsoft', 'm365', 'office'], ['#2563eb', '#0ea5e9', '@grid', '#ffffff']],
 	[['远程桌面', 'rdp'], ['#d83b01', '#b32d00', '@rdp', '#ffffff']],
-	[['vpn/隧道', 'vpn/内网穿透', 'wireguard'], ['#10b981', '#047857', '@shield', '#ffffff']],
+	[['vpn/隧道', 'vpn/内网穿透', 'wireguard', '路由器/代理隧道'], ['#10b981', '#047857', '@shield', '#ffffff']],
 	[['ssh远程连接', 'ssh'], ['#1e293b', '#0f172a', '@code', '#ffffff']],
 	[['ddns', '动态dns', 'duckdns'], ['#0ea5e9', '#2563eb', '@globe', '#ffffff']],
 	[['github'], ['#1e293b', '#0f172a', '@code', '#ffffff']],

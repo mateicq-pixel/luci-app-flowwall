@@ -17,6 +17,18 @@
 
 ---
 
+## [v2.5.4-1] - 2026-12-31
+
+### ⚡ 优化 (Improved)
+- **应用总流量与 WAN 出口流量全面对齐（零双计 + 补齐 OpenClash 下行与路由器本机非代理出站）**（`daemon.py`、`index.js`、`icons.js`）：
+  - `poll_clash_sidecar()` 采集非直连代理节点 IP 集合与每条代理连接的真实 `upload/download` 字节：对内网 Fake-IP 连接取 `max(conntrack 增量, OpenClash 连接增量)` 补齐 TPROXY/TUN 下行差额且绝不双计；
+  - 对路由器本机出站流（`src == wan_ip`）精准跳过已由内网计过的代理节点 IP，将其余路由器本机真实流量（OpenClash 链式/探测隧道、DDNS、系统更新等）归入「路由器本机」并识别归类（`路由器/代理隧道` 等）；
+  - 当内层解密 LAN 入站流（如 `远程桌面RDP`）活跃时自动跳过外层 `wan_vpn` 封装流，彻底消除 WireGuard + RDP 内外层双计；
+  - 首页 KPI 清晰并列展示「采样识别率」与「WAN 采集覆盖率（采样 / WAN）」，并将默认全量快照发布间隔优化为 `3` 秒以降低 CPU/写盘开销。
+- **第三方测速节点全自动识别加强**（`matcher.py`）：对 ≥9 字符超长专属关键词（如 `speedtest`）放开位置限制，`mtelspeedtest2.cyberpig.tech` 等任意命名测速节点均可准确命中 `Speedtest`。
+
+---
+
 ## [v2.5.3-1] - 2026-12-31
 
 ### ✨ 新增 (Added)

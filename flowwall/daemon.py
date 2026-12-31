@@ -50,7 +50,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "wan_iface": "auto",
     "perf_profile": "auto",  # auto | high | balanced | lite
     "poll_interval_sec": 0.4,
-    "publish_interval_sec": 1,
+    "publish_interval_sec": 3,
     "db_flush_interval_sec": 60,
     "strict_no_domain": False,
     "bt_correlate": True,
@@ -268,6 +268,10 @@ class FlowWallDaemon:
         self._ntop_cache: Dict[FlowKey, Tuple[str, str]] = {}
         self._ntop_ts = 0.0
         self._clash_cache: Dict[FlowKey, Tuple[str, str]] = {}
+        self._clash_proxy_ips: Set[str] = set()
+        self._clash_flow_bytes: Dict[Tuple[str, int, int, str], Tuple[int, int]] = {}
+        self._prev_clash_bytes: Dict[Tuple[str, int, int, str], Tuple[int, int, float]] = {}
+        self._last_in_lan_ts: float = 0.0
         self._clash_ts = 0.0
         self._clash_secret: Optional[str] = None
         self._dns_ip_cache: Dict[str, Tuple[str, float]] = {}
@@ -446,7 +450,34 @@ class FlowWallDaemon:
         try:
             raw = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=2.0)
             conns = json.loads(raw).get("connections")
-            self._clash_cache = _clash_index(conns) if isinstance(conns, list) else {}
+            if isinstance(conns, list):
+                self._clash_cache = _clash_index(conns)
+                p_ips: Set[str] = set()
+                c_bytes: Dict[Tuple[str, int, int, str], Tuple[int, int]] = {}
+                for c in conns:
+                    if not isinstance(c, dict):
+                        continue
+                    md = c.get("metadata") or {}
+                    sip = str(md.get("sourceIP") or "").strip()
+                    net = str(md.get("network") or "").lower()
+                    chains = c.get("chains")
+                    is_direct = isinstance(chains, list) and chains and str(chains[0]).upper() == "DIRECT"
+                    # Track proxy server IPs used by LAN clients so router_out skips them (zero double-counting!)
+                    if sip and not is_direct:
+                        rd = str(md.get("remoteDestination") or "").strip()
+                        if rd and "." in rd and not rd.startswith(FAKE_IP_PREFIXES):
+                            p_ips.add(rd)
+                        try:
+                            sp_i = int(str(md.get("sourcePort") or 0))
+                            dp_i = int(str(md.get("destinationPort") or 0))
+                            if sp_i > 0 and dp_i > 0 and net in ("tcp", "udp"):
+                                c_bytes[(sip, sp_i, dp_i, net)] = (int(c.get("upload") or 0), int(c.get("download") or 0))
+                        except (ValueError, TypeError):
+                            pass
+                self._clash_proxy_ips = p_ips
+                self._clash_flow_bytes = c_bytes
+            else:
+                self._clash_cache = {}
         except (OSError, subprocess.SubprocessError, ValueError, AttributeError, TypeError):
             self._clash_cache = {}
         return self._clash_cache
@@ -842,6 +873,11 @@ class FlowWallDaemon:
                 elif wan_ip and dst == wan_ip and not src_lan and (not router_ip or src != router_ip):
                     # External inbound tunnel terminating on router WAN IP (e.g. WireGuard / UDP VPN)
                     flow_dir = "wan_vpn"
+                elif wan_ip and src == wan_ip and not dst_lan and (not router_ip or dst != router_ip):
+                    # Router-originated outbound: skip OpenClash proxy server IPs already counted on LAN Fake-IP
+                    if dst in self._clash_proxy_ips:
+                        continue
+                    flow_dir = "router_out"
                 else:
                     continue
 
@@ -869,6 +905,26 @@ class FlowWallDaemon:
             if du + dd <= 0:
                 continue
 
+            if flow_dir == "out" and dst.startswith(FAKE_IP_PREFIXES) and self._clash_flow_bytes:
+                # Reconcile OpenClash TPROXY/TUN bytes using max(conntrack_delta, clash_delta) — never double-count!
+                ck = (src, sport, dport, proto)
+                cb = self._clash_flow_bytes.get(ck)
+                if cb is not None:
+                    pcb = self._prev_clash_bytes.get(ck)
+                    self._prev_clash_bytes[ck] = (cb[0], cb[1], now)
+                    if pcb is not None and cb[0] >= pcb[0] and cb[1] >= pcb[1]:
+                        c_du, c_dd = cb[0] - pcb[0], cb[1] - pcb[1]
+                        if c_du > du:
+                            du = c_du
+                        if c_dd > dd:
+                            dd = c_dd
+
+            if flow_dir == "in_lan":
+                self._last_in_lan_ts = now
+            elif flow_dir == "wan_vpn" and (now - self._last_in_lan_ts) <= 3.0:
+                # Inner decrypted LAN flow (e.g. RDP) is already active & counted; skip outer VPN wrapper to prevent 2x!
+                continue
+
             if flow_dir in ("in_lan", "wan_vpn"):
                 # Perspective swap: from the local device/router side, reply bytes are upload and orig bytes are download
                 du, dd = dd, du
@@ -876,6 +932,8 @@ class FlowWallDaemon:
                 dev_src = dst if flow_dir == "in_lan" else (router_ip or wan_ip)
                 peer_dst = src
                 src, dst = dev_src, peer_dst
+            elif flow_dir == "router_out":
+                src = router_ip or wan_ip
 
             processed += 1
             st, feats = self.behavior.update_flow(key, now, dt, du, dd, dpu, dpd)
@@ -1082,6 +1140,9 @@ class FlowWallDaemon:
             elif flow_dir == "wan_vpn" and app == "未识别":
                 if proto == "udp" or dport in (443, 500, 1194, 4500, 51820, 51903):
                     app, cat, layer = "VPN/隧道", "安全与代理", "port"
+            elif flow_dir == "router_out" and app == "未识别":
+                if proto == "udp" or dport in (443, 8443, 7844, 51820) or dport >= 10000:
+                    app, cat, layer = "路由器/代理隧道", "安全与代理", "port"
 
             # 共享 CDN 只用于本连接，不反哺设备记忆、指纹、IP 或 /24 关联。
             can_learn = (not shared_host and app != "未识别"
@@ -1224,6 +1285,10 @@ class FlowWallDaemon:
             _ct_cut = now - 45.0
             for _ck in [k for k, v in self._prev_ct.items() if v[4] < _ct_cut]:
                 self._prev_ct.pop(_ck, None)
+        if len(self._prev_clash_bytes) > 256:
+            _cb_cut = now - 45.0
+            for _ck in [k for k, v in self._prev_clash_bytes.items() if v[2] < _cb_cut]:
+                self._prev_clash_bytes.pop(_ck, None)
         return processed
 
     def flush_db(self, now: float) -> None:
@@ -1559,7 +1624,7 @@ class FlowWallDaemon:
 
     @staticmethod
     def _apply_wan(report, wan):
-        # Attach WAN exit totals purely as reference metadata; NEVER dump WAN/L2/tunnel
+        # Attach WAN exit totals & coverage purely as reference metadata; NEVER dump WAN/L2/tunnel
         # overhead into `unknown` or degrade true sampled application recognition rate!
         if not wan:
             return report
@@ -1567,8 +1632,11 @@ class FlowWallDaemon:
         sampled = report["total_bytes"]
         unmatched = report["unknown_bytes"]
         missing = max(0, total - sampled)
+        cov = min(100.0, round(sampled * 100.0 / total, 1)) if total > 0 else 0.0
+        mismatch = bool(total > 0 and sampled > total * 1.05)
         report.update(wan=wan, sampled_bytes=sampled, sampled_unknown_bytes=unmatched,
-                      unsampled_bytes=missing, excess_bytes=max(0, sampled - total))
+                      unsampled_bytes=missing, excess_bytes=max(0, sampled - total),
+                      wan_coverage_pct=cov, wan_mismatch=mismatch)
         return report
 
     def _live_wan(self, now, seconds):
