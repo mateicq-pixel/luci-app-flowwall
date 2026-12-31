@@ -17,6 +17,36 @@
 
 ---
 
+## [v2.5.2-1] - 2026-12-31
+
+### ✨ 新增 (Added)
+- **添加应用向导（手动添加 + 自动联网获取特征并回显）**（`flowwall/app_lookup.py`、`rpcd_backend.py`、`luci.flowwall`、`index.js`）：
+  - 在「特征库 → 3. 添加应用」输入任意中英文应用名或域名（如 `小红书`、`Steam`、`哔哩哔哩`、`剪映` 等），点击 **「🔍 自动联网获取特征」** 即可自动从开源规则库（`v2fly/domain-list-community` + `blackmatrix7/ios_rule_script`，支持 GitHub 直连与国内镜像回退）及本机 DNS 历史检索特征；
+  - 获取结果按 **精确域名 / 后缀域名 / IP 网段** 分类标签可视化回显并填入可编辑框，支持自由增删后一键保存至 `custom.json` 秒级热生效。
+- **补齐外网/VPN 入站流量与路由器 WAN 隧道采集识别**（`daemon.py`、`sigdb.py`、`icons.js`）：
+  - 外网/VPN 连入内网设备（如远程桌面 `3389`、SSH `22`、NAS 服务）自动归属对应终端并统一识别为 `远程桌面RDP`（配微软官方风格红底双箭头矢量图标）/ `SSH远程连接` / `VPN/内网穿透`；
+  - 公网直连路由器 WAN 口的 UDP/VPN 隧道自动归属「路由器本机」并识别为 `VPN/隧道`，不与 OpenClash 代理节点重复计数；
+  - 统一 `动态DNS` / `DDNS` / `DuckDNS` / `Dynu` 归类为 `DDNS服务` 并配置专属地球图标。
+- **「全部未识别流量明细」SQLite 持久化与全窗口对齐**（`daemon.py`、`rpcd_backend.py`、`index.js`）：
+  - 新增 `hourly_unknown` 数据表按小时持久化记录全部未识别目标，重启不丢失，随首页 `1h / 24h / 7d / 31d` 窗口全量展示并自适应撑满卡片底部滚动。
+- **新增固定离线回放基准测试集**（`tests/benchmark_replay.py`），量化校验准确率、识别率、字节覆盖率、误判率与资源占用。
+
+### ⚡ 优化 (Improved)
+- **域名匹配算法升级为严格「全匹配 > 通配符 > 最长后缀 > 优先级」**（`matcher.py`、`daemon.py`），杜绝宽泛父域名抢走更具体的子应用流量。
+- **DPI 引擎与前端交互多项加固**（`voter.py`、`daemon.py`、`sniffer.py`、`icons.js`、`index.js`）：
+  - `voter.py` 启用分档置信度下限（单个泛化弱证据 `tls_alpn` 无法误定具体应用）；
+  - `daemon.py` 将连接级 TLS/QUIC 握手 SNI 提到 DNS 缓存之前，升级 300s 多候选防覆盖表，重构 OpenClash 完整 5 元组防冲突索引，单终端补齐独立 `duration_apps` 与有界 `OrderedDict`；
+  - `sniffer.py` 提升 `MAX_PAYLOAD` 至 `2048` 并新增有界 2-包 TLS ClientHello/证书链拼接（最坏内存 `< 256 KB`）；
+  - `index.js` 优化「应用管控」中文输入法原地搜索不掉焦点、修复环形图 360° 闭合精度、强化悬停暂停刷新与 `_viewEpoch` 防竞态，并保留 WAN 出口总量参考对照。
+
+### 🐛 修复 (Fixed)
+- **修复多引擎平票时把明确可识别应用（如 `login.live.com`、`cn.bing.com`、`飞牛NAS` 端口）直接判成「未识别」的严重 Bug**（`voter.py`），平票时按强证据优先级自动胜出。
+- **修复客户端随机源端口 (`sport`) 误撞服务端端口规则的 Bug**（`voter.py`），改为仅匹配目的服务端端口 `dport`。
+- **修复粗粒度 nDPI `l7_proto`（如 `TLS.QQ`）误覆盖具体子应用（如 NAS 微信 `aewebpodproxy.weixin.qq.com`）的问题**（`daemon.py`）。
+- **修复内网访问路由器本机管理 IP 误入未识别、以及「活跃应用」条混入「未识别」图标的问题**（`daemon.py`、`index.js`）。
+
+---
+
 ## [v2.5.1-1] - 2026-12-31
 
 ### ⚡ 优化 (Improved)
