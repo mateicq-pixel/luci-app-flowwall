@@ -3,7 +3,7 @@
 set -eu
 
 ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-VERSION="2.5.6-1"
+VERSION="2.5.7-1"
 PKG_NAME="luci-app-flowwall"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -15,6 +15,13 @@ mkdir -p "$STAGE/usr/share/flowwall/flowwall" "$STAGE/www" "$CTRL"
 cp "$ROOT_DIR"/flowwall/*.py "$STAGE/usr/share/flowwall/flowwall/"
 cp -R "$ROOT_DIR"/luci-app-flowwall/root/* "$STAGE/"
 cp -R "$ROOT_DIR"/luci-app-flowwall/htdocs/* "$STAGE/www/"
+# Guard: ensure full signature packs are always bundled in every IPK release
+for req in builtin.json learned.json private_imported.json; do
+  if [ ! -s "$STAGE/etc/flowwall/signatures/$req" ]; then
+    echo "ERROR: missing required signature pack $req" >&2
+    exit 1
+  fi
+done
 
 find "$STAGE" -type d -exec chmod 755 {} +
 find "$STAGE" -type f -exec chmod 644 {} +

@@ -17,6 +17,15 @@
 
 ---
 
+## [v2.5.7-1] - 2026-12-31
+
+### 🐛 修复 (Fixed)
+- **修复 `v2.5.5-1` / `v2.5.6-1` 打包遗漏完整特征库文件导致未识别域名暴增的严重问题**（`scripts/build-ipk.sh`、`etc/flowwall/signatures/`）：
+  - **根因**：此前打包时本地 `root/etc/flowwall/signatures/` 缺少 `learned.json`（1.49 MB）与 `private_imported.json`（289 KB），导致 `opkg` 升级后仅剩 `builtin.json`（417 条域名规则）；
+  - **修复**：已将完整特征库（`2,727` 应用 / `41,280` 条特征 / `31,445` 条域名规则）重新固化进仓库与安装包，并在 `scripts/build-ipk.sh` 中增加强制打包校验，杜绝后续版本遗漏特征库。
+
+---
+
 ## [v2.5.6-1] - 2026-12-31
 
 ### 🐛 修复 (Fixed)
