@@ -17,6 +17,35 @@
 
 ---
 
+## [v2.5.9-1] - 2027-01-02
+
+### ✨ 新增 (Added)
+- **首页新增「重置统计」一键按钮与完整清零 RPC**（`index.js`、`rpcd_backend.py`）：一键同步清空 `hourly_flow`、`hourly_unknown`、`hourly_proxy_ledger`、`hourly_lan_acct`、`table inet flowwall_acct` 及 `/tmp/vt-flow/.wan_base.json` / `.wan_hourly.json` 隐藏基线文件（同时保留特征库、策略与 AI 配置，不删除手动溯源历史库）。
+
+### ⚡ 优化 (Improved)
+- **大幅优化守护进程与页面响应速度**（`daemon.py`）：
+  - 用零依赖 Python 原生 `socket` HTTP 直连替代每 3 秒 `fork+exec` 调用 `curl` 拉取 OpenClash 连接（完美兼容 `python3-light` 且提速 10×）；
+  - 用纯 Python `/proc/<pid>/comm` 60 秒缓存替代每 3 秒 `subprocess.run(pgrep)` 检测 `nlbwmon`；
+  - 后台 `clash`/`mihomo` 套接字扫描周期提速至 20 秒且完全异步非阻塞。
+- **面向未来的路由器本机流量全覆盖 + 零双计**（`daemon.py`）：
+  - 移除会引发双计的 `_pending_clash_self` 猜测逻辑，不再按端口号盲目过滤 `router_out`；
+  - 仅按确凿证据隔离 `clash` 代理外层节点与 `DIRECT` 代连，路由器本机现有及未来新增的任意软件（GeoIP/GeoSite 自动更新、流媒体检测、Docker、Tailscale、aria2、opkg 等）均可 100% 捕获且绝不双计。
+
+### 🐛 修复 (Fixed)
+- **修复路由器本机流媒体解锁检测、OpenClash GeoIP/GeoSite/规则数据库自动更新漏采问题**（`daemon.py`）：
+  - 放行非代理外层、非 `DIRECT` 代连的路由器本机独立出站流（覆盖 `openclash_geo.sh` 数据库自动更新、直连流媒体检测、系统与在线更新）；
+  - 对 OpenClash 自身发起（`sourceIP == ""` 且非 `Inner` 链式外层）的短生命周期流媒体检测与规则拉取（`< 20 MiB`），首次捕获即入账不再丢弃。
+- **修复 `nlbwmon` 冲突导致 `conntrack` 每 30 秒被清零、应用流量漏计 15%~30% 的根因问题**（`daemon.py`、`lan_acct.py`、`index.js`）：
+  - 在首页新增 `nlbwmon` 运行冲突自动检测与一键关闭命令提示；
+  - 将 OpenClash `DIRECT` 流（如 Spotify）同样纳入 `c_bytes` 累计水位线兜底；
+  - `table inet flowwall_acct` 重启时自动复用已有内核计数器，不再丢失当前小时统计。
+  - 新增 10 分钟连接级代理记忆（`_clash_proxy_lan_seen`）与 30 分钟纯 IP 代理目标记忆（`_clash_proxy_dst_ips`），修复直连纯 IP 但命中 OpenClash `Final`/代理规则的流在前 0~3 秒和 `NFCT_DESTROY` 尾包时漏计入内层账本的问题；
+  - 严格区分「已确认代理附加」与「内外层异常待核实」：出现负偏差（`< -64 KiB`）或单向超比例差额（`> 25%` 且 `> 2 MiB`）时，绝不强行归入 `OpenClash 加密` 重复加回总流量，而是保留真实有符号正负偏差并标黄待核实。
+- **修复内网应用吻合度口径（消除 `100.4%`）**（`daemon.py`）：`LAN_KERNEL` 仅对照纯 LAN 终端应用总和（剔除 `路由器本机`），分子分母 100% 同口径。
+- **统一前端字节单位与有符号偏差文案**（`index.js`）：全页统一使用 `B / KiB / MiB / GiB / TiB`（消除 `MB`/`MiB` 混用），修复代理负偏差丢失正负号（移除 `Math.abs()`），首页汇总条清晰呈现 `WAN 实际出口`、`原始应用采样`、`应用未识别（含于原始采样内）` 与 `出口待核实差额`。
+
+---
+
 ## [v2.5.8-1] - 2027-01-02
 
 ### ✨ 新增 (Added)

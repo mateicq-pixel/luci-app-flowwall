@@ -45,9 +45,13 @@ class LanKernelAccountant:
     def setup(self) -> bool:
         if not self.lan_iface or not self.lan_cidr:
             return False
+        # Reuse existing table if already present so daemon restarts never wipe current-hour kernel counters!
+        existing_u, existing_d = self._read_raw()
+        if existing_u is not None and existing_d is not None:
+            self.active = True
+            self._prev_up, self._prev_dn = existing_u, existing_d
+            return True
         script = f"""
-table inet {self.TABLE}
-delete table inet {self.TABLE}
 table inet {self.TABLE} {{
     counter lan_up_v4 {{ }}
     counter lan_dn_v4 {{ }}

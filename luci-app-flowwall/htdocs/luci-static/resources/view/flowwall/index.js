@@ -26,9 +26,7 @@ function basis(report) {
 }
 
 function wanSize(value) {
-	var unit = 0;
-	while (value >= 1024 && unit < 4) { value /= 1024; unit++; }
-	return value.toFixed(unit ? 1 : 0) + ' ' + ['B','KB','MB','GB','TB'][unit];
+	return fmtBytes(value);
 }
 var callLive = rpc.declare({ object: 'luci.flowwall', method: 'live', expect: {} });
 var callAppCatalog = rpc.declare({ object: 'luci.flowwall', method: 'app_catalog', expect: {} });
@@ -99,13 +97,26 @@ var callSaveSecCfg = rpc.declare({
 	expect: {}
 });
 var callUpdateThreatFeeds = rpc.declare({ object: 'luci.flowwall', method: 'update_threat_feeds', expect: {} });
+var callResetStats = rpc.declare({ object: 'luci.flowwall', method: 'reset_stats', expect: {} });
 
 function fmtBytes(b) {
 	b = Number(b || 0);
-	if (b >= 1073741824) return (b / 1073741824).toFixed(2) + ' GB';
-	if (b >= 1048576) return (b / 1048576).toFixed(2) + ' MB';
-	if (b >= 1024) return (b / 1024).toFixed(1) + ' KB';
-	return b + ' B';
+	var neg = b < 0;
+	var a = Math.abs(b);
+	var s;
+	if (a >= 1099511627776) s = (a / 1099511627776).toFixed(2) + ' TiB';
+	else if (a >= 1073741824) s = (a / 1073741824).toFixed(2) + ' GiB';
+	else if (a >= 1048576) s = (a / 1048576).toFixed(2) + ' MiB';
+	else if (a >= 1024) s = (a / 1024).toFixed(2) + ' KiB';
+	else s = Math.round(a) + ' B';
+	return neg ? ('-' + s) : s;
+}
+
+function fmtSignedBytes(b) {
+	b = Number(b || 0);
+	if (b > 0) return '+' + fmtBytes(b);
+	if (b < 0) return fmtBytes(b);
+	return '0 B';
 }
 
 function fmtDur(sec) {
@@ -856,6 +867,7 @@ return view.extend({
 		if (wan) {
 			var missing = Number(_rl.unsampled_bytes || 0);
 			var excess = Number(_rl.excess_bytes || 0);
+			var appRaw = Number(_rl.app_total_bytes != null ? _rl.app_total_bytes : sampled);
 			var covPct = _rl.wan_coverage_pct != null ? Number(_rl.wan_coverage_pct).toFixed(1) + '%' : '—';
 			var since = new Date(wan.since * 1000);
 			var pad = function(n) { return ('0' + n).slice(-2); };
@@ -863,19 +875,24 @@ return view.extend({
 				pad(since.getHours()) + ':' + pad(since.getMinutes()) + ' 起';
 			var diffText = excess > 0
 				? ('采样超出 ' + fmtBytes(excess) + '（比值 ' + covPct + '）')
-				: (missing > 0 ? ('待核实差额 ' + fmtBytes(missing) + '（比值 ' + covPct + '）') : ('比值 ' + covPct));
+				: (missing > 0 ? ('出口待核实差额 ' + fmtBytes(missing) + '（比值 ' + covPct + '）') : ('出口对齐 ' + covPct));
 			var diffStyle = excess > 0 ? 'color:#d97706;font-weight:600;' : (missing === 0 ? 'color:#16a34a;font-weight:600;' : 'color:var(--fw-muted);');
 			var pl = _rl.proxy_ledger || null;
 			var proxyNode = '';
-			if (pl && (pl.enc_total > 0 || pl.negative_anomaly)) {
-				var pTip = '代理隧道附加流量及暂未归属的代理差额（外层 ↑' + fmtBytes(pl.outer_u) + ' ↓' + fmtBytes(pl.outer_d) +
-					' / 内层 ↑' + fmtBytes(pl.inner_u) + ' ↓' + fmtBytes(pl.inner_d) + '）';
-				if (pl.negative_anomaly) {
+			if (pl && (pl.outer_total > 0 || pl.inner_total > 0)) {
+				var pTip = '代理外层流量 ' + fmtBytes(pl.outer_total || ((pl.outer_u || 0) + (pl.outer_d || 0))) +
+					'（↑ ' + fmtBytes(pl.outer_u) + ' / ↓ ' + fmtBytes(pl.outer_d) + '）\n' +
+					'代理内层流量 ' + fmtBytes(pl.inner_total || ((pl.inner_u || 0) + (pl.inner_d || 0))) +
+					'（↑ ' + fmtBytes(pl.inner_u) + ' / ↓ ' + fmtBytes(pl.inner_d) + '）\n' +
+					'上传偏差 ' + fmtSignedBytes(pl.signed_diff_u) + ' · 下载偏差 ' + fmtSignedBytes(pl.signed_diff_d) +
+					' · 净偏差 ' + fmtSignedBytes(pl.net_diff) + '\n' +
+					'状态：' + (pl.verified ? '正常（已确认代理附加）' : '内外层存在异常，待核实（不计入 OpenClash 加密）');
+				if (!pl.verified) {
 					proxyNode = E('span', { style: 'color:#d97706;font-weight:600;', title: pTip },
-						'代理账本负偏差（↑' + fmtBytes(Math.abs(pl.signed_diff_u)) + ' ↓' + fmtBytes(Math.abs(pl.signed_diff_d)) + '）');
-				} else {
+						'代理账本待核实（↑ ' + fmtSignedBytes(pl.signed_diff_u) + ' / ↓ ' + fmtSignedBytes(pl.signed_diff_d) + ' / 净 ' + fmtSignedBytes(pl.net_diff) + '）');
+				} else if (pl.enc_total > 0) {
 					proxyNode = E('span', { style: 'color:var(--fw-muted);', title: pTip },
-						'代理附加 ' + fmtBytes(pl.enc_total) + ' (' + Number(_rl.proxy_overhead_pct || 0).toFixed(1) + '%)');
+						'已确认代理附加 ' + fmtBytes(pl.enc_total) + ' (' + Number(_rl.proxy_overhead_pct || 0).toFixed(1) + '%)');
 				}
 			}
 			var lk = _rl.lan_kernel || null;
@@ -883,21 +900,22 @@ return view.extend({
 			if (lk && lk.total > 0) {
 				lanNode = E('span', {
 					style: 'color:#0284c7;font-weight:600;',
-					title: 'nftables 内核级内网纯出网流量（严格排除局域网互访、路由管理与组播广播）：↓ ' + fmtBytes(lk.down) + ' ↑ ' + fmtBytes(lk.up)
-				}, '内网纯出网 ' + fmtBytes(lk.total) + '（应用吻合 ' + Number(lk.app_coverage_pct || 0).toFixed(1) + '%）');
+					title: 'nftables 内核级内网纯出网流量（严格排除局域网互访、路由管理与组播广播）：↓ ' + fmtBytes(lk.down) + ' ↑ ' + fmtBytes(lk.up) +
+						' · 纯LAN应用采样 ' + fmtBytes(lk.lan_app_bytes != null ? lk.lan_app_bytes : appRaw)
+				}, '内网纯出网 ' + fmtBytes(lk.total) + '（LAN应用吻合 ' + Number(lk.app_coverage_pct || 0).toFixed(1) + '%）');
 			}
 			wanSummary = E('div', {
-				style: 'display:flex;align-items:center;flex-wrap:wrap;gap:6px 20px;margin:12px 0 0;padding:10px 14px;border:1px solid var(--fw-border);border-radius:10px;font-size:13px;background:var(--fw-card);font-variant-numeric:tabular-nums;',
-				title: '比较同一时段的出口实测流量与应用采样。已统计的代理与 DIRECT 流量不会再次计入应用总量。'
+				style: 'display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;margin:12px 0 0;padding:10px 14px;border:1px solid var(--fw-border);border-radius:10px;font-size:13px;background:var(--fw-card);font-variant-numeric:tabular-nums;',
+				title: 'WAN 实际出口 = 已识别应用 + 已确认代理附加 + 应用未识别 + 出口待核实差额（各项互斥，单位统一为 KiB/MiB/GiB）。'
 			}, [
-				E('strong', {}, 'WAN 实测 ' + wanSize(wan.total)),
+				E('strong', {}, 'WAN 实际出口 ' + fmtBytes(wan.total)),
 				E('span', {}, wan.dev + ' · ' + span),
-				E('span', {}, '↓ ' + wanSize(wan.down) + '　↑ ' + wanSize(wan.up)),
+				E('span', {}, '↓ ' + fmtBytes(wan.down) + '　↑ ' + fmtBytes(wan.up)),
 				lanNode,
-				E('strong', {}, '应用采样 ' + fmtBytes(sampled)),
+				E('strong', {}, '原始应用采样 ' + fmtBytes(appRaw)),
 				proxyNode,
-				E('span', { style: diffStyle }, diffText),
-				E('span', {}, '应用未识别 ' + fmtBytes(_rl.unknown_bytes))
+				E('span', {}, '应用未识别 ' + fmtBytes(_rl.unknown_bytes) + '（含于原始采样内）'),
+				E('span', { style: diffStyle }, diffText)
 			]);
 		}
 
@@ -2796,6 +2814,33 @@ return view.extend({
 						rel: 'noopener noreferrer',
 						title: 'Telegram 联系作者 @DsFirewall'
 					}, [tgIcon, E('span', {}, '@DsFirewall')]),
+					E('button', {
+						class: 'btn cbi-button',
+						style: 'font-size:12px;padding:3px 10px;border-radius:999px;cursor:pointer;',
+						title: '清空历史流量统计并重新对齐 WAN / 内核内网总账（保留所有特征库与配置）',
+						click: function(ev) {
+							if (!confirm('确认清空全部流量统计并重新对齐基线？（特征库、策略与 AI 配置不受影响）')) return;
+							var btn = ev.currentTarget;
+							btn.disabled = true;
+							btn.textContent = '重置中…';
+							callResetStats().then(function(res) {
+								ui.addNotification(null, E('p', {}, (res && res.message) || '已重置统计，即将刷新…'), 'info');
+								setTimeout(function() {
+									btn.disabled = false;
+									btn.textContent = '重置统计';
+									callStatus().then(function(d) {
+										if (d && d.version) {
+											self.lastData = d;
+											self.rerenderTabs();
+										}
+									}).catch(function() {});
+								}, 4500);
+							}).catch(function() {
+								btn.disabled = false;
+								btn.textContent = '重置统计';
+							});
+						}
+					}, '重置统计'),
 					E('span', {
 						style: 'font-size:12px;padding:4px 10px;border-radius:999px;background:' +
 							(this.lastData.daemon_running ? '#dcfce7;color:#166534' : '#fef3c7;color:#92400e')
@@ -2807,6 +2852,14 @@ return view.extend({
 			E('div', { class: 'cbi-map-descr', style: 'margin-bottom:12px;color:var(--fw-muted);' },
 				'集应用时长/流量可视化、无上限持续自进化特征库、终端活跃应用与一键禁网管控、以及原生安全防线与日志监控于一体。'
 			),
+			this.lastData.nlbwmon_conflict ? E('div', {
+				style: 'margin-bottom:12px;padding:10px 14px;border-radius:8px;border:1px solid #f59e0b;background:rgba(245,158,11,0.12);color:var(--fw-text);font-size:12.5px;line-height:1.5;'
+			}, [
+				E('strong', { style: 'color:#d97706;' }, '⚠ 检测到系统同时运行 nlbwmon：'),
+				'nlbwmon 每 30 秒会清零 Linux 内核 conntrack 流量计数器，可能导致应用流量漏统计 15%~30%。建议执行 ',
+				E('code', {}, '/etc/init.d/nlbwmon stop && /etc/init.d/nlbwmon disable'),
+				' 关闭 nlbwmon 以获得 100% 精准统计。'
+			]) : '',
 			this.tabBar,
 			this.tabBody,
 			footerEl

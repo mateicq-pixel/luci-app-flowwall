@@ -304,7 +304,10 @@ class FlowWallDaemon:
         self._clash_proxy_endpoints: Dict[Tuple[str, int, str], float] = {}
         self._clash_proxies_ts: float = 0.0
         self._clash_proxies_busy: bool = False
+        self._nlbw_cache: Tuple[float, bool] = (0.0, False)
         self._clash_proxy_lan_flows: Set[Tuple[str, int, int, str]] = set()
+        self._clash_proxy_lan_seen: Dict[Tuple[str, int, int, str], float] = {}
+        self._clash_proxy_dst_ips: Dict[str, float] = {}
         self._clash_direct_lan_flows: Set[Tuple[str, int, int, str]] = set()
         self._clash_direct_ips: Set[str] = set()
         self._clash_direct_ips_seen: Dict[str, float] = {}
@@ -464,8 +467,8 @@ class FlowWallDaemon:
         return self._ntop_cache
 
     def _refresh_clash_proxy_endpoints(self, now: float) -> None:
-        """Periodically (every 60s) extract OpenClash proxy (IP, port, proto) endpoints in a background thread."""
-        if self._clash_proxies_busy or (0 <= now - self._clash_proxies_ts < 60.0):
+        """Periodically (every 20s) extract OpenClash proxy (IP, port, proto) endpoints in a background thread."""
+        if self._clash_proxies_busy or (0 <= now - self._clash_proxies_ts < 20.0):
             return
         self._clash_proxies_ts = now
         self._clash_proxies_busy = True
@@ -552,7 +555,7 @@ class FlowWallDaemon:
                             rip = str(info[4][0])
                             if rip and not rip.startswith(("127.", "10.", "192.168.", "198.18.")):
                                 ips.add(rip)
-                    except OSError:
+                    except Exception:
                         pass
                 for rip in ips:
                     for cp, cudp in pset:
@@ -592,7 +595,9 @@ class FlowWallDaemon:
                         rp = int(rport_s)
                     except ValueError:
                         continue
-                    if rp > 0:
+                    # Only treat non-web/proxy-port clash sockets (or IPs already known from YAML/connections)
+                    # as proxy outer tunnels so clash's own GeoIP/GeoSite/streaming checks on 80/443 are captured!
+                    if rp > 0 and (rp not in (53, 80, 443, 853) or rip in self._clash_proxy_ips):
                         found.add((rip, rp, pr))
             except Exception:
                 pass
@@ -625,11 +630,29 @@ class FlowWallDaemon:
                     self._clash_secret = s
                 except Exception:
                     pass
-        cmd = ["curl", "-sf", "-m", "1.2", "http://127.0.0.1:9090/connections"]
-        if self._clash_secret:
-            cmd[1:1] = ["-H", f"Authorization: Bearer {self._clash_secret}"]
         try:
-            raw = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=2.0)
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(1.2)
+            try:
+                sock.connect(("127.0.0.1", 9090))
+                req = "GET /connections HTTP/1.0\r\nHost: 127.0.0.1:9090\r\n"
+                if self._clash_secret:
+                    req += f"Authorization: Bearer {self._clash_secret}\r\n"
+                req += "Connection: close\r\n\r\n"
+                sock.sendall(req.encode("ascii"))
+                chunks: List[bytes] = []
+                while True:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+            finally:
+                sock.close()
+            raw_http = b"".join(chunks)
+            sep = raw_http.find(b"\r\n\r\n")
+            if sep < 0 or not raw_http[:16].startswith(b"HTTP/1.") or b" 200 " not in raw_http[:32]:
+                raise ValueError("bad http status")
+            raw = raw_http[sep + 4 :]
             conns = json.loads(raw).get("connections")
             if isinstance(conns, list):
                 self._clash_cache = _clash_index(conns)
@@ -664,32 +687,22 @@ class FlowWallDaemon:
                             dp_i = int(str(md.get("destinationPort") or 0))
                             if sp_i > 0 and dp_i > 0 and net in ("tcp", "udp"):
                                 ck_lan = (sip, sp_i, dp_i, net)
+                                # Track byte watermark for BOTH proxy and DIRECT Redir/TProxy flows
+                                # (rescues flows even if nlbwmon zeroes conntrack counters!)
+                                c_bytes[ck_lan] = (up_b, dn_b)
                                 if is_direct:
                                     d_lan.add(ck_lan)
                                 else:
                                     p_lan.add(ck_lan)
-                                    c_bytes[ck_lan] = (up_b, dn_b)
+                                    # Remember non-Fake-IP literal destination IPs routed via proxy (e.g. Final rule)
+                                    if dip and "." in dip and not dip.startswith(FAKE_IP_PREFIXES) and not dip.startswith(("127.", "10.", "192.168.")):
+                                        self._clash_proxy_dst_ips[dip] = now
                         except (ValueError, TypeError):
                             pass
                     else:
-                        # Skip Mihomo/OpenClash chained-proxy (dialer-proxy) outer tunnels (type=="Inner")
-                        # whose payload is already counted on the LAN client flow — zero double-counting!
-                        ctype = str(md.get("type") or "").lower()
-                        if ctype == "inner":
-                            continue
-                        # Router-internal OpenClash connection (no LAN sourceIP): count delta once under "OpenClash"
-                        cid = str(c.get("id") or "")
-                        if cid and (up_b + dn_b) > 0:
-                            prev_s = self._prev_clash_self_bytes.get(cid)
-                            self._prev_clash_self_bytes[cid] = (up_b, dn_b, now)
-                            if prev_s is not None and up_b >= prev_s[0] and dn_b >= prev_s[1]:
-                                sdu, sdd = up_b - prev_s[0], dn_b - prev_s[1]
-                                if sdu + sdd > 0:
-                                    try:
-                                        dp_i = int(str(md.get("destinationPort") or 443))
-                                    except (ValueError, TypeError):
-                                        dp_i = 443
-                                    self._pending_clash_self.append((sdu, sdd, rd or dip or "proxy", dp_i, net or "tcp"))
+                        # Router-originated OpenClash traffic (GeoIP/GeoSite/streaming checks) is already
+                        # captured cleanly on conntrack `router_out` without double-counting; skip here!
+                        continue
                 for ip in p_ips:
                     self._clash_proxy_ips_seen[ip] = now
                 for ip in d_ips:
@@ -700,6 +713,13 @@ class FlowWallDaemon:
                 self._clash_proxy_ips = set(self._clash_proxy_ips_seen.keys())
                 self._clash_direct_ips = set(self._clash_direct_ips_seen.keys())
                 self._clash_proxy_lan_flows = p_lan
+                for ck_p in p_lan:
+                    self._clash_proxy_lan_seen[ck_p] = now
+                _lcut = now - 600.0
+                if len(self._clash_proxy_lan_seen) > 1024:
+                    self._clash_proxy_lan_seen = {k: ts for k, ts in self._clash_proxy_lan_seen.items() if ts >= _lcut}
+                if len(self._clash_proxy_dst_ips) > 512:
+                    self._clash_proxy_dst_ips = {k: ts for k, ts in self._clash_proxy_dst_ips.items() if ts >= _pcut}
                 self._clash_direct_lan_flows = d_lan
                 if len(self._prev_clash_self_bytes) > 512:
                     _scut = now - 120.0
@@ -1112,15 +1132,15 @@ class FlowWallDaemon:
                         flow_dir = "router_out"
                     elif (dst, _dp_p, _proto_p) in self._clash_proxy_endpoints or (
                         dst in self._clash_proxy_ips and dst not in self._clash_direct_ips
-                        and _dp_p not in (22, 53, 80, 123, 853, 51820)
+                        and _dp_p not in (22, 53, 80, 123, 443, 853, 51820)
                     ):
                         flow_dir = "clash_outer"
                     elif dst in self._clash_direct_ips:
-                        # DIRECT relay on router side: never enters outer ledger or app totals!
-                        continue
-                    elif clash_active and _dp_p not in (22, 53, 123, 853, 51820):
+                        # DIRECT relay on router side: already counted on LAN client, never double-count!
                         continue
                     else:
+                        # Future-proof: ANY other router-originated outbound (GeoIP/GeoSite updates,
+                        # streaming checks, or any new router software on any port) is captured cleanly!
                         flow_dir = "router_out"
                 else:
                     continue
@@ -1185,10 +1205,17 @@ class FlowWallDaemon:
 
             if flow_dir == "out":
                 # Dual-ledger inner proxy accounting: includes BOTH recognized AND unidentified proxy flows,
+                # plus non-Fake-IP literal-IP proxy flows (e.g. Final rule) & recently-closed proxy 4-tuples;
                 # strictly excludes DIRECT flows!
                 ck_in = (src, sport, dport, proto)
                 is_lan_proxy = (
                     ck_in in self._clash_proxy_lan_flows
+                    or ck_in in self._clash_proxy_lan_seen
+                    or (
+                        dst in self._clash_proxy_dst_ips
+                        and ck_in not in self._clash_direct_lan_flows
+                        and dst not in self._clash_direct_ips
+                    )
                     or (
                         dst.startswith(FAKE_IP_PREFIXES)
                         and ck_in not in self._clash_direct_lan_flows
@@ -1685,8 +1712,8 @@ class FlowWallDaemon:
                 ld += int(vals[1])
         return lu, ld
 
-    def _query_proxy_ledger(self, cutoff: int) -> Dict[str, Any]:
-        """Window-level dual-ledger subtraction (separated up/down, preserves signed anomalies)."""
+    def _query_proxy_ledger(self, cutoff: int, wan_headroom: Optional[int] = None) -> Dict[str, Any]:
+        """Window-level dual-ledger subtraction (separated up/down, validated by WAN physical conservation)."""
         ou = od = iu = id_ = 0
         try:
             r = self.db.execute(
@@ -1705,14 +1732,30 @@ class FlowWallDaemon:
                 id_ += int(vals[3])
         du = ou - iu
         dd = od - id_
-        enc_u = max(0, du)
-        enc_d = max(0, dd)
+        outer_tot = ou + od
+        inner_tot = iu + id_
+        net_diff = outer_tot - inner_tot
+        raw_enc = max(0, du) + max(0, dd)
+        neg_anom = bool(du < -65536 or dd < -65536)
+        if wan_headroom is not None:
+            # Physical conservation guard: allow OpenClash encryption/chain/speedtest overhead
+            # as long as there is no negative drift AND it never pushes FlowWall above real WAN!
+            excess_anom = bool(raw_enc > max(0, wan_headroom))
+        else:
+            excess_anom = bool(net_diff > max(2 * 1048576, int(inner_tot * 0.50)))
+        verified = not neg_anom and not excess_anom
+        enc_u = max(0, du) if verified else 0
+        enc_d = max(0, dd) if verified else 0
         return {
-            "outer_u": ou, "outer_d": od,
-            "inner_u": iu, "inner_d": id_,
-            "signed_diff_u": du, "signed_diff_d": dd,
+            "outer_u": ou, "outer_d": od, "outer_total": outer_tot,
+            "inner_u": iu, "inner_d": id_, "inner_total": inner_tot,
+            "signed_diff_u": du, "signed_diff_d": dd, "net_diff": net_diff,
             "enc_u": enc_u, "enc_d": enc_d, "enc_total": enc_u + enc_d,
-            "negative_anomaly": bool(du < 0 or dd < 0),
+            "unverified_diff": 0 if verified else net_diff,
+            "verified": verified,
+            "status": "normal" if verified else "anomaly",
+            "negative_anomaly": neg_anom,
+            "excess_anomaly": excess_anom,
         }
 
     def resolve_terminals(self, now: float) -> Tuple[Dict[str, Dict[str, str]], Dict[str, str]]:
@@ -1889,8 +1932,11 @@ class FlowWallDaemon:
                     "blocked": (ap in blocked_set) or (f"*|{ap}" in blocked_set),
                     "last_flow": last_flow,
                 })
-            # Append window-level OpenClash encryption/proxy overhead (does NOT count toward concrete app recognition!)
-            pl = self._query_proxy_ledger(cutoff)
+            # Append window-level OpenClash encryption/proxy overhead validated by WAN physical conservation
+            wan_w = self._wan_windows.get(wkey)
+            app_sum_w = sum(x["total"] for x in app_list)
+            headroom = (int(wan_w["total"]) - app_sum_w) if (wan_w and wan_w.get("total", 0) > 0) else None
+            pl = self._query_proxy_ledger(cutoff, wan_headroom=headroom)
             if pl["enc_total"] > 0:
                 app_list.append({
                     "app": "OpenClash 加密",
@@ -2104,29 +2150,39 @@ class FlowWallDaemon:
     def build_recognition_windows(self, now: float) -> Dict[str, Dict[str, Any]]:
         """Rolling-window recognition stats (live/1h/3h/24h/7d/31d) from persisted hourly_flow."""
         now_i = int(now)
-        pend_rows: List[Tuple[int, str, int]] = []
-        for (hb, _ap, _ct, _ac, ly, _dv), vals in self.pending_db.items():
+        pend_rows: List[Tuple[int, str, int, str]] = []
+        for (hb, _ap, _ct, _ac, ly, dv), vals in self.pending_db.items():
             if ly:
-                pend_rows.append((int(hb), str(ly), int(vals[0] + vals[1])))
+                pend_rows.append((int(hb), str(ly), int(vals[0] + vals[1]), str(dv or "")))
 
         wan_windows = self._read_wan_windows(now)
+        r_ip = self._detected_router_ip
         out: Dict[str, Dict[str, Any]] = {"live": self.build_live_recognition(now, 15.0)}
         for wkey, secs in (("1h", 3600), ("3h", 3 * 3600), ("24h", 86400), ("7d", 7 * 86400), ("31d", 31 * 86400)):
             cutoff = (now_i - secs) // 3600 * 3600
             layers: Dict[str, int] = collections.Counter()
+            lan_app_b = 0
             for r in self.db.execute(
-                "SELECT layer, SUM(u+d) FROM hourly_flow WHERE h >= ? GROUP BY layer",
+                "SELECT layer, dev, SUM(u+d) FROM hourly_flow WHERE h >= ? GROUP BY layer, dev",
                 (cutoff,),
             ):
                 if r[0]:
-                    layers[str(r[0])] += int(r[1] or 0)
-            for hb, ly, b in pend_rows:
+                    b_val = int(r[2] or 0)
+                    layers[str(r[0])] += b_val
+                    dv_s = str(r[1] or "")
+                    if dv_s and dv_s != r_ip and dv_s != "127.0.0.1" and dv_s not in self._router_v6_addrs:
+                        lan_app_b += b_val
+            for hb, ly, b, dv_s in pend_rows:
                 if hb >= cutoff:
                     layers[ly] += b
+                    if dv_s and dv_s != r_ip and dv_s != "127.0.0.1" and dv_s not in self._router_v6_addrs:
+                        lan_app_b += b
             tot_b = sum(layers.values())
             unk_b = layers.get("unknown", 0)
             nondom_b = sum(v for k, v in layers.items() if k in NON_DOMAIN_LAYERS)
-            pl = self._query_proxy_ledger(cutoff)
+            wan_w = wan_windows.get(wkey)
+            headroom = (int(wan_w["total"]) - tot_b) if (wan_w and wan_w.get("total", 0) > 0) else None
+            pl = self._query_proxy_ledger(cutoff, wan_headroom=headroom)
             enc_b = pl["enc_total"]
             grand_b = tot_b + enc_b
             lan_u, lan_d = self._query_lan_acct(cutoff)
@@ -2137,8 +2193,9 @@ class FlowWallDaemon:
                     "up": lan_u,
                     "down": lan_d,
                     "total": lan_tot,
-                    "app_coverage_pct": round(tot_b * 100.0 / lan_tot, 1),
-                    "signed_diff_bytes": lan_tot - tot_b,
+                    "lan_app_bytes": lan_app_b,
+                    "app_coverage_pct": round(lan_app_b * 100.0 / lan_tot, 1),
+                    "signed_diff_bytes": lan_tot - lan_app_b,
                 }
             out[wkey] = {
                 "window": wkey,
@@ -2247,11 +2304,31 @@ class FlowWallDaemon:
 
         unk_top = unknown_windows.get("24h") or sorted(self._unknown_flows.values(), key=lambda x: -x["bytes"])[:50]
 
+        # Zero-fork /proc check for nlbwmon (cached 60s instead of spawning pgrep every 3s!)
+        if now - self._nlbw_cache[0] >= 60.0:
+            found_nlbw = False
+            try:
+                for entry in os.listdir("/proc"):
+                    if not entry.isdigit():
+                        continue
+                    try:
+                        with open(f"/proc/{entry}/comm", "r", encoding="utf-8", errors="ignore") as cf:
+                            if cf.read().strip() == "nlbwmon":
+                                found_nlbw = True
+                                break
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+            self._nlbw_cache = (now, found_nlbw)
+        nlbw_running = self._nlbw_cache[1]
+
         return {
             "version": self._pkg_version,
             "t": int(now),
             "since": self.started_at,
             "zero_oaf": True,
+            "nlbwmon_conflict": nlbw_running,
             "config": self.cfg,
             "perf": self.effective_perf(),
             "signatures": self.sigdb.summary(),

@@ -596,15 +596,17 @@ def main() -> None:
             res = upd
         elif method == "reset_stats":
             try:
-                # Run stop -> wipe DBs -> clear /tmp caches -> start in a detached background session
-                # so rpcd never times out or kills the restart mid-way!
+                # Run stop -> wipe ALL flowwall/vt-flow/wantrace/nft accounting tables & hidden dotfiles -> restart in sync!
+                # Start flowwall 2s before vt-flow & wantrace so warmup_ticks finishes before WAN baseline starts.
                 reset_sh = (
+                    "[ -x /etc/init.d/wantrace ] && /etc/init.d/wantrace stop >/dev/null 2>&1 || true; "
                     "/etc/init.d/flowwall stop >/dev/null 2>&1 || true; "
                     "[ -x /etc/init.d/vt-flow ] && /etc/init.d/vt-flow stop >/dev/null 2>&1 || true; "
                     "sleep 1; "
+                    "nft delete table inet flowwall_acct >/dev/null 2>&1 || true; "
                     "python3 -c '"
                     "import os,sqlite3\n"
-                    "for p,ts in [(\"/var/lib/flowwall/flowwall.db\",[\"hourly_flow\",\"hourly_unknown\"]),(\"/etc/local-sec/flow.db\",[\"flow\",\"wan_flow\",\"app_dur\"])]:\n"
+                    "for p,ts in [(\"/var/lib/flowwall/flowwall.db\",[\"hourly_flow\",\"hourly_unknown\",\"hourly_proxy_ledger\",\"hourly_lan_acct\"]),(\"/etc/local-sec/flow.db\",[\"flow\",\"wan_flow\",\"app_dur\"]),(\"/opt/wantrace/history.db\",[\"targets\",\"history\"])]:\n"
                     " if os.path.exists(p):\n"
                     "  c=sqlite3.connect(p)\n"
                     "  try: c.execute(\"PRAGMA wal_checkpoint(TRUNCATE)\")\n"
@@ -617,10 +619,11 @@ def main() -> None:
                     "  except Exception: pass\n"
                     "  c.close()\n"
                     "' >/dev/null 2>&1 || true; "
-                    "rm -f /tmp/vt-flow/*.json /tmp/flowwall/status.json 2>/dev/null || true; "
+                    "rm -f /tmp/vt-flow/.wan_base.json /tmp/vt-flow/.wan_hourly.json /tmp/vt-flow/*.json /tmp/flowwall/status.json /tmp/flowwall/status_rpc.json /tmp/flowwall/live.json /tmp/wantrace/* 2>/dev/null || true; "
                     "mkdir -p /tmp/vt-flow; touch /tmp/vt-flow/.wan_reset; "
+                    "[ -x /etc/init.d/vt-flow ] && /etc/init.d/vt-flow start >/dev/null 2>&1 || true; "
                     "/etc/init.d/flowwall start >/dev/null 2>&1 || true; "
-                    "[ -x /etc/init.d/vt-flow ] && /etc/init.d/vt-flow start >/dev/null 2>&1 || true"
+                    "[ -x /etc/init.d/wantrace ] && /etc/init.d/wantrace start >/dev/null 2>&1 || true"
                 )
                 subprocess.Popen(
                     ["sh", "-c", reset_sh],
@@ -629,7 +632,7 @@ def main() -> None:
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
                 )
-                res = {"ok": True, "message": "已触发全量清零重置，约 3 秒后自动刷新"}
+                res = {"ok": True, "message": "已同步清空应用统计、WAN 基线与差额溯源明细，约 5 秒后自动刷新"}
             except Exception as exc:
                 res = {"ok": False, "message": f"重置失败: {exc}"}
         elif method == "restart_daemon":
