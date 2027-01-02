@@ -17,6 +17,25 @@
 
 ---
 
+## [v2.5.8-1] - 2027-01-02
+
+### ✨ 新增 (Added)
+- **OpenClash 双账本 + 窗口总账减法「OpenClash 加密」对账与五项防错机制**（`daemon.py`、`index.js`）：
+  - 每 60 秒在后台线程自动扫描 OpenClash YAML 节点（含域名解析）与 `clash`/`mihomo` 进程实时套接字，构建完整的 `(IP, port, proto)` 代理节点三元组（覆盖动态 DNS 轮询中转节点，仅存内存不污染特征库）；
+  - 新增 `hourly_proxy_ledger` 独立双账本（上下行分离记录外层节点与内层代理字节，严格排除 `DIRECT` 分流、纳入内层未识别代理流、与 `hourly_flow` 窗口完全对齐）；
+  - 按整段窗口做总账减法生成 **`OpenClash 加密`**（Clash 小猫咪图标，悬停提示「代理隧道附加流量及暂未归属的代理差额」），参与流量排行与饼图展示但**不计入具体应用识别率**；同时完整保留原始账本与有符号正负偏差，外层小于内层时明确标黄提示异常而不静默归零。
+- **Linux 原生 `AF_NETLINK` 连接终结事件（`NFCT_DESTROY`）+ `nftables` 内核级内网纯出网总账**（`ct_events.py`、`lan_acct.py`、`daemon.py`、`index.js`）：
+  - 监听内核 `NETLINK_NETFILTER` 销毁事件，每条短连接结束瞬间精确补齐最终字节，彻底消除 0.4s 轮询间隔导致的短连接/尾包漏采；
+  - 新增隔离表 `table inet flowwall_acct` 在 `prerouting`/`postrouting` 统计内核级内网纯出网总账（严格排除局域网互访、路由管理与组播广播），首页实时展示「内网纯出网」及应用吻合度（实测 99.8%~100%）。
+- **支持路由器本机加密 DNS 统计**（`daemon.py`）：放行路由器 `wan_ip` 发出的 DoT（`853`）与主流公共 DNS DoH（`443`）流量并归入 `DNS服务`。
+
+### 🐛 修复 (Fixed)
+- **彻底根治 1 秒 `conntrack` 与 3 秒 OpenClash 轮询频率错位导致的单连接 1.6×~3× 超采 Bug**（`daemon.py`）：改为单连接**累计水位线算法**（`wm = max(ubytes, clash_total)`，`delta = max(0, wm - booked)`），从数学上保证任意连接绝对不重计一字节。
+- **修复 OpenClash 链式代理（`dialer-proxy` / `type == "Inner"`）外层隧道被重复计入 `OpenClash` 的双计 Bug**（`daemon.py`）。
+- **修复异步节点扫描完成后，重启前已存在的旧长连接在首次命中外层账本或 `NFCT_DESTROY` 时将多天历史字节一次性入账的尖峰 Bug**（`daemon.py`）。
+
+---
+
 ## [v2.5.7-1] - 2026-12-31
 
 ### 🐛 修复 (Fixed)
