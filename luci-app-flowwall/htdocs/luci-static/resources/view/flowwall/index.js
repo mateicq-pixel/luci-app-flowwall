@@ -498,7 +498,7 @@ function recognizedPercent(rows) {
 	for (var i = 0; i < rows.length; i++) {
 		if (rows[i].name === '其余未细分') return '—';
 		total += rows[i].val;
-		if (rows[i].name === '未识别' || rows[i].name === 'OpenClash 加密') unknown += rows[i].val;
+		if (rows[i].name === '未识别') unknown += rows[i].val;
 	}
 	return total > 0 ? (100 * (total - unknown) / total).toFixed(1) + '%' : '—';
 }
@@ -793,7 +793,18 @@ return view.extend({
 		var termSel = E('select', {
 			class: 'cbi-input-select',
 			style: 'width:210px;',
-			change: function() { self.overviewTerm = termSel.value; self.rerenderTabs(); }
+			change: function() {
+				self.overviewTerm = termSel.value;
+				self.rerenderTabs();
+				var epoch = self._viewEpoch;
+				callLive().then(function(lv) {
+					if (!lv || self._viewEpoch !== epoch || document.hidden || self.activeTab !== 'overview') return;
+					self._liveData = lv;
+					self._liveAt = Date.now();
+					var apps = liveApps(self);
+					if (apps && self._paintActive && !self._activeHover) self._paintActive(apps);
+				}).catch(function() {});
+			}
 		}, [E('option', { value: '*' }, '全部终端 (' + terminals.length + ' 台)')].concat(
 			terminals.map(function(t) {
 				var label = (t.name && t.name !== t.ip) ? (t.name + ' (' + t.ip + ')') : t.ip;
@@ -865,57 +876,26 @@ return view.extend({
 		var layerRecognized = recognizedPercent(_layerRows);
 		var wanSummary = '';
 		if (wan) {
-			var missing = Number(_rl.unsampled_bytes || 0);
-			var excess = Number(_rl.excess_bytes || 0);
-			var appRaw = Number(_rl.app_total_bytes != null ? _rl.app_total_bytes : sampled);
-			var covPct = _rl.wan_coverage_pct != null ? Number(_rl.wan_coverage_pct).toFixed(1) + '%' : '—';
 			var since = new Date(wan.since * 1000);
 			var pad = function(n) { return ('0' + n).slice(-2); };
 			var span = wan.complete ? period : '自 ' + (since.getMonth()+1) + '/' + since.getDate() + ' ' +
 				pad(since.getHours()) + ':' + pad(since.getMinutes()) + ' 起';
-			var diffText = excess > 0
-				? ('采样超出 ' + fmtBytes(excess) + '（比值 ' + covPct + '）')
-				: (missing > 0 ? ('出口待核实差额 ' + fmtBytes(missing) + '（比值 ' + covPct + '）') : ('出口对齐 ' + covPct));
-			var diffStyle = excess > 0 ? 'color:#d97706;font-weight:600;' : (missing === 0 ? 'color:#16a34a;font-weight:600;' : 'color:var(--fw-muted);');
-			var pl = _rl.proxy_ledger || null;
-			var proxyNode = '';
-			if (pl && (pl.outer_total > 0 || pl.inner_total > 0)) {
-				var pTip = '代理外层流量 ' + fmtBytes(pl.outer_total || ((pl.outer_u || 0) + (pl.outer_d || 0))) +
-					'（↑ ' + fmtBytes(pl.outer_u) + ' / ↓ ' + fmtBytes(pl.outer_d) + '）\n' +
-					'代理内层流量 ' + fmtBytes(pl.inner_total || ((pl.inner_u || 0) + (pl.inner_d || 0))) +
-					'（↑ ' + fmtBytes(pl.inner_u) + ' / ↓ ' + fmtBytes(pl.inner_d) + '）\n' +
-					'上传偏差 ' + fmtSignedBytes(pl.signed_diff_u) + ' · 下载偏差 ' + fmtSignedBytes(pl.signed_diff_d) +
-					' · 净偏差 ' + fmtSignedBytes(pl.net_diff) + '\n' +
-					'状态：' + (pl.verified ? '正常（已确认代理附加）' : '内外层存在异常，待核实（不计入 OpenClash 加密）');
-				if (!pl.verified) {
-					proxyNode = E('span', { style: 'color:#d97706;font-weight:600;', title: pTip },
-						'代理账本待核实（↑ ' + fmtSignedBytes(pl.signed_diff_u) + ' / ↓ ' + fmtSignedBytes(pl.signed_diff_d) + ' / 净 ' + fmtSignedBytes(pl.net_diff) + '）');
-				} else if (pl.enc_total > 0) {
-					proxyNode = E('span', { style: 'color:var(--fw-muted);', title: pTip },
-						'已确认代理附加 ' + fmtBytes(pl.enc_total) + ' (' + Number(_rl.proxy_overhead_pct || 0).toFixed(1) + '%)');
-				}
-			}
 			var lk = _rl.lan_kernel || null;
 			var lanNode = '';
 			if (lk && lk.total > 0) {
 				lanNode = E('span', {
 					style: 'color:#0284c7;font-weight:600;',
-					title: 'nftables 内核级内网纯出网流量（严格排除局域网互访、路由管理与组播广播）：↓ ' + fmtBytes(lk.down) + ' ↑ ' + fmtBytes(lk.up) +
-						' · 纯LAN应用采样 ' + fmtBytes(lk.lan_app_bytes != null ? lk.lan_app_bytes : appRaw)
+					title: 'nftables 内核级内网纯出网流量（严格排除局域网互访、路由管理与组播广播）：↓ ' + fmtBytes(lk.down) + ' ↑ ' + fmtBytes(lk.up)
 				}, '内网纯出网 ' + fmtBytes(lk.total) + '（LAN应用吻合 ' + Number(lk.app_coverage_pct || 0).toFixed(1) + '%）');
 			}
 			wanSummary = E('div', {
-				style: 'display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;margin:12px 0 0;padding:10px 14px;border:1px solid var(--fw-border);border-radius:10px;font-size:13px;background:var(--fw-card);font-variant-numeric:tabular-nums;',
-				title: 'WAN 实际出口 = 已识别应用 + 已确认代理附加 + 应用未识别 + 出口待核实差额（各项互斥，单位统一为 KiB/MiB/GiB）。'
+				style: 'display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;margin:12px 0 0;padding:10px 14px;border:1px solid var(--fw-border);border-radius:10px;font-size:13px;background:var(--fw-card);font-variant-numeric:tabular-nums;'
 			}, [
 				E('strong', {}, 'WAN 实际出口 ' + fmtBytes(wan.total)),
 				E('span', {}, wan.dev + ' · ' + span),
 				E('span', {}, '↓ ' + fmtBytes(wan.down) + '　↑ ' + fmtBytes(wan.up)),
 				lanNode,
-				E('strong', {}, '原始应用采样 ' + fmtBytes(appRaw)),
-				proxyNode,
-				E('span', {}, '应用未识别 ' + fmtBytes(_rl.unknown_bytes) + '（含于原始采样内）'),
-				E('span', { style: diffStyle }, diffText)
+				E('strong', {}, '应用总流量 ' + fmtBytes(sampled))
 			]);
 		}
 
@@ -2735,8 +2715,8 @@ return view.extend({
 				if (res[1]) self.secData = res[1];
 				if (editingField()) return;
 				// 悬停时保留原节点及五元组，离开后再一次性更新图表和排行。
-				if (self._verSpan && data && data.version) {
-					self._verSpan.textContent = 'FlowWall v' + String(data.version).replace(/^v/i, '');
+				if (self._verSpan && self.lastData && self.lastData.version) {
+					self._verSpan.textContent = 'FlowWall v' + String(self.lastData.version).replace(/^v/i, '');
 				}
 				if (self._activeHover) self._statusPending = true;
 				else self.rerenderTabs();

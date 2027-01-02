@@ -1882,6 +1882,7 @@ class FlowWallDaemon:
         for (hb, ap, ct, ac, _ly, dv), vals in self.pending_db.items():
             raw_rows.append((hb, ap, ct, ac, dv, vals[0], vals[1], int(round(vals[2]))))
 
+        from .sigdb import BUILTIN_APP_ALIASES
         windows_out: Dict[str, List[Dict[str, Any]]] = {}
         for wkey, secs in (("1h", 3600), ("24h", 86400), ("7d", 7 * 86400), ("31d", 31 * 86400)):
             cutoff = (now_i - secs) // 3600 * 3600
@@ -1889,6 +1890,8 @@ class FlowWallDaemon:
             for hb, ap, ct, ac, dv, u_b, d_b, dur_s in raw_rows:
                 if hb < cutoff:
                     continue
+                if ap in BUILTIN_APP_ALIASES:
+                    ap, ct = BUILTIN_APP_ALIASES[ap]
                 canon_dev = ip_to_canon.get(dv, dv)
                 dev_label = (terminals_meta.get(canon_dev) or {}).get("name") or canon_dev
                 ent = app_agg.get(ap)
@@ -1928,7 +1931,7 @@ class FlowWallDaemon:
                     "dur_sec": ent["dur_sec"],
                     "actions": act_tags,
                     "devices": sorted(ent["devices"])[:6],
-                    "active_now": (now_i - last_t) <= 20,
+                    "active_now": (now_i - last_t) <= 120,
                     "blocked": (ap in blocked_set) or (f"*|{ap}" in blocked_set),
                     "last_flow": last_flow,
                 })
@@ -1965,6 +1968,8 @@ class FlowWallDaemon:
                 continue
             if dv in self._router_v6_addrs or dv == "::1":
                 continue
+            if ap in BUILTIN_APP_ALIASES:
+                ap, ct = BUILTIN_APP_ALIASES[ap]
             cdev = ip_to_canon.get(dv, dv)
             meta = terminals_meta.get(cdev, {"ip": cdev, "name": cdev, "mac": ""})
             dent = dev_agg.get(cdev)
@@ -1996,7 +2001,7 @@ class FlowWallDaemon:
             if cdev in dev_agg and ap in dev_agg[cdev]["apps"]:
                 ae = dev_agg[cdev]["apps"][ap]
                 ae["last_flow"] = self._flow_details(flow, terminals_meta, ip_to_canon)
-                if now_i - seen_ts <= 20:
+                if now_i - seen_ts <= 120:
                     ae.update(active_now=True, action=last_act, rate_bps=r_bps)
 
         terminals_out: List[Dict[str, Any]] = []
@@ -2209,8 +2214,8 @@ class FlowWallDaemon:
                 "non_domain_bytes": nondom_b,
                 "domain_opt_bytes": layers.get("domain_opt", 0),
                 "unknown_bytes": unk_b,
-                "non_domain_pct": round(nondom_b * 100.0 / grand_b, 2) if grand_b > 0 else 0.0,
-                "total_pct": round((tot_b - unk_b) * 100.0 / grand_b, 2) if grand_b > 0 else 0.0,
+                "non_domain_pct": round((nondom_b + enc_b) * 100.0 / grand_b, 2) if grand_b > 0 else 0.0,
+                "total_pct": round((grand_b - unk_b) * 100.0 / grand_b, 2) if grand_b > 0 else 0.0,
                 "layers": dict(layers),
             }
             self._apply_wan(out[wkey], wan_windows.get(wkey))
@@ -2368,7 +2373,7 @@ class FlowWallDaemon:
         while seen and now_i - next(iter(seen.values()))[0] > 300:
             seen.popitem(last=False)
         terminal_live = {}
-        for (dev, app), (ts, action, rate, flow) in self._recent_device_apps(now_i, ip_to_canon, 20):
+        for (dev, app), (ts, action, rate, flow) in self._recent_device_apps(now_i, ip_to_canon, 120):
             if app == "未识别":
                 continue
             name = (terminals_meta.get(dev) or {}).get("name") or dev
@@ -2380,7 +2385,7 @@ class FlowWallDaemon:
                                 "last_flow": self._flow_details(flow, terminals_meta, ip_to_canon)})
         active_list: List[Dict[str, Any]] = []
         for ap, seen_ts in sorted(self.app_last_seen.items(), key=lambda kv: -kv[1]):
-            if ap == "未识别" or now_i - seen_ts > 20:
+            if ap == "未识别" or now_i - seen_ts > 120:
                 continue
             last_flow = self._flow_details(self.app_last_flow.get(ap), terminals_meta, ip_to_canon)
             active_list.append({
