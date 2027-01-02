@@ -91,6 +91,7 @@ var BRAND_REGISTRY = [
 	[['阿里', 'aliyun', 'alibaba'], ['#f97316', '#ea580c', '阿', '#ffffff']],
 	[['腾讯', 'qcloud'], ['#2563eb', '#1d4ed8', '腾', '#ffffff']],
 	[['百度', 'baidu'], ['#2563eb', '#1e40af', '度', '#ffffff']],
+	[['https服务', '网页浏览', '普通网页'], ['#0ea5e9', '#38bdf8', 'HT', '#ffffff']],
 	[['字节', 'bytedance', '火山'], ['#3b82f6', '#06b6d4', '字', '#ffffff']],
 	[['小米', 'xiaomi', 'miui'], ['#f97316', '#ea580c', 'MI', '#ffffff']],
 
@@ -265,6 +266,8 @@ var ICON_ALIASES = {
 	'腾讯服务': '腾讯云',
 	'小米服务': '小米',
 	'字节监控': '字节跳动',
+	'火山云': '字节基础服务',
+	'火山引擎': '字节基础服务',
 	'chinaunicom': '中国联通'
 };
 
@@ -532,10 +535,60 @@ function renderDualDonutCard(opts) {
 		});
 		var slices = (maxN <= 0) ? rest0.slice() : rest0.slice(0, maxN);
 		if (maxN > 0 && rest0.length > maxN) {
-			var rest = rest0.slice(maxN).reduce(function(acc, r) { return acc + r.val; }, 0);
-			if (rest > 0) slices.push({ name: '其他应用', val: rest, isOther: true });
+			var otherList = rest0.slice(maxN);
+			var rest = otherList.reduce(function(acc, r) { return acc + r.val; }, 0);
+			if (rest > 0) slices.push({ name: '其他应用', val: rest, isOther: true, otherItems: otherList });
 		}
 		if (unkRow) slices.push(unkRow);
+
+		function getOtherTip() {
+			var el = document.getElementById('fw-other-tip');
+			if (!el) {
+				el = document.createElement('div');
+				el.id = 'fw-other-tip';
+				el.style.cssText = 'position:fixed;z-index:99999;pointer-events:none;display:none;background:#ffffff;color:#0f172a;border:1px solid #cbd5e1;border-radius:10px;box-shadow:0 12px 30px rgba(15,23,42,.18);padding:10px 12px;min-width:230px;max-width:310px;font-size:12px;line-height:1.45;';
+				document.body.appendChild(el);
+			}
+			return el;
+		}
+		function showOtherTip(ev, s) {
+			if (!s || !s.otherItems || !s.otherItems.length) return;
+			var tip = getOtherTip();
+			tip.innerHTML = '';
+			var items = s.otherItems;
+			tip.appendChild(E('div', { style: 'font-weight:700;color:#0f172a;margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;gap:10px;' }, [
+				E('span', {}, '其他应用明细（共 ' + items.length + ' 项）'),
+				E('span', { style: 'color:#475569;font-variant-numeric:tabular-nums;' }, b.fmtVal(s.val))
+			]));
+			items.slice(0, 12).forEach(function(it) {
+				var p = total > 0 ? (it.val * 100 / total) : 0;
+				tip.appendChild(E('div', { style: 'display:flex;align-items:center;gap:6px;padding:2px 0;' }, [
+					appIcon(it.name, 15),
+					E('span', { style: 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1e293b;' }, it.name),
+					E('span', { style: 'font-weight:600;color:#0f172a;font-variant-numeric:tabular-nums;white-space:nowrap;' }, b.fmtVal(it.val)),
+					E('span', { style: 'color:#64748b;font-size:11px;min-width:36px;text-align:right;font-variant-numeric:tabular-nums;' }, p < 0.1 ? '<0.1%' : p.toFixed(1) + '%')
+				]));
+			});
+			if (items.length > 12) {
+				tip.appendChild(E('div', { style: 'font-size:11px;color:#64748b;margin-top:4px;text-align:right;' }, '…其余 ' + (items.length - 12) + ' 项可在下方排行滚动查看'));
+			}
+			tip.style.display = 'block';
+			moveOtherTip(ev);
+		}
+		function moveOtherTip(ev) {
+			var tip = document.getElementById('fw-other-tip');
+			if (!tip || tip.style.display === 'none') return;
+			var x = ev.clientX + 14, y = ev.clientY + 14;
+			var w = tip.offsetWidth || 260, h = tip.offsetHeight || 220;
+			if (x + w > window.innerWidth - 10) x = Math.max(10, ev.clientX - w - 14);
+			if (y + h > window.innerHeight - 10) y = Math.max(10, window.innerHeight - h - 10);
+			tip.style.left = x + 'px';
+			tip.style.top = y + 'px';
+		}
+		function hideOtherTip() {
+			var tip = document.getElementById('fw-other-tip');
+			if (tip) tip.style.display = 'none';
+		}
 
 		var cLabel = b.centerLabel || '总计';
 		var cValue = b.centerValue !== undefined ? String(b.centerValue) : b.fmtVal(total);
@@ -555,15 +608,20 @@ function renderDualDonutCard(opts) {
 				'stroke-width': '1.8',
 				style: 'cursor:pointer;transition:opacity .18s,transform .18s;transform-origin:105px 105px;'
 			});
-			path.addEventListener('mouseenter', function() {
+			path.addEventListener('mouseenter', function(ev) {
 				path.style.transform = 'scale(1.04)';
 				centerTop.textContent = s.name.length > 9 ? s.name.slice(0, 9) + '…' : s.name;
 				centerVal.textContent = b.fmtVal(s.val) + ' (' + pct.toFixed(1) + '%)';
+				if (s.otherItems) showOtherTip(ev, s);
+			});
+			path.addEventListener('mousemove', function(ev) {
+				if (s.otherItems) moveOtherTip(ev);
 			});
 			path.addEventListener('mouseleave', function() {
 				path.style.transform = 'scale(1)';
 				centerTop.textContent = cLabel;
 				centerVal.textContent = cValue;
+				if (s.otherItems) hideOtherTip();
 			});
 			svg.appendChild(path);
 			curAngle = endAngle;
@@ -575,7 +633,12 @@ function renderDualDonutCard(opts) {
 			slices.map(function(s, idx) {
 				var pct = (s.val * 100) / total;
 				var color = (s.name === '未识别') ? '#ef4444' : (idx < PIE_COLORS.length ? PIE_COLORS[idx] : 'hsl(' + Math.round((idx * 137.508) % 360) + ',62%,52%)');
-				return E('div', { style: 'display:flex;align-items:center;gap:5px;font-size:11.5px;min-width:0;' }, [
+				return E('div', {
+					style: 'display:flex;align-items:center;gap:5px;font-size:11.5px;min-width:0;' + (s.otherItems ? 'cursor:pointer;' : ''),
+					mouseenter: s.otherItems ? function(ev) { showOtherTip(ev, s); } : null,
+					mousemove: s.otherItems ? function(ev) { moveOtherTip(ev); } : null,
+					mouseleave: s.otherItems ? hideOtherTip : null
+				}, [
 					E('span', { style: 'width:8px;height:8px;border-radius:50%;background:' + color + ';flex:none;' }),
 					s.isOther ? E('span', { style: 'width:16px;height:16px;display:inline-block;flex:none;' }) : appIcon(s.name, 16),
 					E('span', { style: 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1e293b;font-weight:500;', title: s.name + ' · ' + b.fmtVal(s.val) }, s.name),

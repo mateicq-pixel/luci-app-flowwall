@@ -17,6 +17,41 @@
 
 ---
 
+## [v2.5.11-1] - 2027-01-03
+
+### ✨ 新增 (Added)
+- **首页环形图「其他应用」悬停浮层明细**（`icons.js`）：鼠标移到环形图或图例中的「其他应用」时，自动弹出包含图标、流量/时长与占比的前 12 项明细及总项数。
+- **「HTTPS服务」全站可点击下钻近 30 天访问地址明细**（`daemon.py`、`rpcd_backend.py`、`luci.flowwall`、`index.js`）：
+  - 新增 `hourly_https_sites` 表自动记录归属 `HTTPS服务` 的每个域名/IP、访问终端、上下行流量与最近访问时间，系统自动仅保留最近 **30 天** 记录（超时自动清理，重置统计同步清空）；
+  - 首页「活跃应用」、首页「时长/流量排行」、应用管控「终端卡片」与「应用明细表」中的 **`HTTPS服务`** 均可直接点击弹出明细窗口，支持按域名/IP/终端筛选，并支持将任意地址一键拆分为独立应用。
+
+### ⚡ 优化 (Improved)
+- **大幅降低守护进程内存占用（平铺哈希域索引 + 前缀分桶 CIDR 索引）**（`matcher.py`）：将 `ReversedDomainTrie` 多层嵌套字典树重构为单层平铺哈希表（单归属域名直接存 2 元组），将 `RadixCIDRMatcher` 32/128 层逐位二叉树重构为前缀长度分桶整数哈希表；在保持 100% 相同最长匹配与优先级语义的前提下大幅降低路由器常驻内存（RSS）并提升查询速度。
+- **首页「应用时长排行 / 应用流量排行」改为全量可滚动列表**（`index.js`）：移除 `Top 10` 硬截断，展示当前周期全部应用（标题显示「共 N 项」），卡片内 `max-height: 540px` 平滑滚动并自动保持刷新时的滚动位置。
+- **重构「特征库」页模块排序与未识别列表滚动交互**（`index.js`）：
+  - 将 **🤖 AI 智能学习补全** 提前至总览 KPI 正下方，按高频动线排列：**总览 KPI → AI 智能学习 → 未识别流量（默认 10 行可视高度 + 卡片内平滑下滑查看全部 + 已有应用联想与回车归类）→ 日常规则管理 → 在线更新与自动化策略 → PCAP 抓包 → 历史快照与日志**。
+- **区分「真正应用」与「HTTPS服务」，大幅减少碎片化应用数**（`ai_learner.py`、`sigdb.py`、`icons.js`）：
+  - 升级 DeepSeek AI 学习提示词：主流应用/平台/AI/知名 Web App（如 `X`、`Google Gemini`、`ChatGPT`、`DeepSeek`、`GitHub` 等）继续独立归属；普通企业官网/资讯小站/静态组件与常规 HTTPS 接口（如 `www.cictci.com`）统一归入 **`HTTPS服务`**，不再为每个小网站单独建应用；
+  - 合并现有碎片网站与重复应用（`DeepSeek AI`→`DeepSeek`、`必应`→`Bing搜索`、`VPN/隧道`→`VPN/内网穿透`、`DNS查询`→`DNS服务`、`抖音商城/电商`→`抖音`、`Google 用户内容服务/Firebase`→`Google服务`、`字节跳动 TCC/APM`→`火山云`、14 个普通网站/组件→`HTTPS服务`）。
+- **字节系基础服务统一归入「火山云」并支持上下文智能归属**（`sigdb.py`、`daemon.py`、`icons.js`）：将 `字节基础服务 / 字节监控 / 火山引擎` 统一归入 **`火山云`**；同时当同一终端在 120 秒内正在使用具体字节系应用（如 `抖音 / 豆包 / 汽水音乐 / 飞书 / 今日头条 / 西瓜视频 / 红果短剧 / 番茄小说 / 剪映`）时，伴随产生的底层流量自动归入当前最活跃的具体应用，无具体应用活跃时统一显示为 **`火山云`**。
+
+### 🐛 修复 (Fixed)
+- **修复汽水音乐加载 `douyinpic.com` 封面图被误判为「抖音」并清洗自学习共享 CDN 域名**（`daemon.py`、`learner.py`）：
+  - 将字节系共享图片/静态 CDN 域名（`douyinpic.com / byteimg.com / pstatp.com / douyincdn.com`）纳入同终端 120s 上下文会话关联：电脑仅听汽水音乐时封面图自动归入 **`汽水音乐`**，不再误触发「正在使用抖音」；
+  - 扩充 `CDN_HOST_KEYWORDS` 拦截阿里云/七牛/直播/共享 GSLB 域名自动固化，并从路由器 `auto_learned.json` 清除 `抖音` 下 6 条可疑共享域名。
+- **加固 AI 自动学习权限边界并清洗毒规则与影子分类**（`ai_learner.py`、`enforcer.py`、`l7_inspector.py`）：
+  - `ai_learner.py` 锁定固定标准分类映射表（`CANONICAL_CAT_MAP`），彻底禁止自造 `ai_*` 影子分类；接入全 6 库跨库查重与别名归一化防止重复建应用；严格限制只接收本批次实际观测到的主机名/父域，杜绝模型幻觉编造或跨后缀乱补全；
+  - `enforcer.py` 新增 `nft -c -f -` 预校验，规则加载失败时保留当前生效的旧防护表，不再调用 `teardown_table()` 导致防护丢失；
+  - `l7_inspector.py` 修复 QUIC 缺少 ALPN 或解包失败时不再强填 `h3`；
+  - 清洗路由器 `auto_learned.json` 中 `chat.baidu.com` 误挂在 `ChatGPT`/`Google` 下的毒规则，并清洗 `ai_learned.json` 的 6 个 `ai_*` 影子分类、`cictci.com` 错标机构名与跨库冗余条目。
+- **根治自学习 CIDR 污染（64 个公共 IP 被钉死为 OpenClash）与 `auto_learned` 分类被覆写为「购物」的双重缺陷**（`learner.py`、`daemon.py`）：
+  - `learner.py` 新增 `NO_CIDR_LEARN_APPS`（禁止对 `OpenClash / VPN / DNS / HTTPS服务` 学习静态 CIDR）与 `PUBLIC_DNS_BLOCKLIST`（屏蔽主流公共 DNS IP）；`shared_cidrs` 达上限后拒绝新增而非挤掉旧共享标记；
+  - `daemon.py` 收紧 `router_out` 兜底仅在命中真实代理节点 IP/端口时标记 `OpenClash`，且 `can_learn` 排除 `router_out / wan_vpn` 防止兜底标签回流自学习；
+  - 修复 `cats["auto_learned"]` 被单条应用分类覆写为「购物」导致 16 个应用错标并跨分类切碎的缺陷，改为优先复用编译引擎中该应用的标准分类且锁定 `auto_learned` 显示名为「自学习特征」。
+- **修复 AI 自动学习纯中文应用名 `app_id` 全部碰撞为 `"ai_"` 导致相互覆盖的严重 Bug**（`ai_learner.py`）：此前生成 `aid = "ai_" + slug` 后误判 `aid == "ai"`（实际为 `"ai_"`），导致 `豆包 / 火绒安全 / 必应 / 中国检验认证集团 / 仪器信息网` 全部共享同一个 `id="ai_"` 并被最后一条覆盖（连带使 `wss100-normal.doubao.com` 误判为 `HTTPS服务`）。现改用确定性 MD5 哈希生成唯一 ID，并自动修复既有 `ai_learned.json`。
+
+---
+
 ## [v2.5.10-1] - 2027-01-02
 
 ### ⚡ 优化 (Improved)

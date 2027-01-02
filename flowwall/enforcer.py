@@ -278,13 +278,20 @@ class PolicyEnforcer:
         script = self.render_nft_script(st)
         if self.dry_run:
             return True, "dry-run: rendered isolated table inet flowwall"
+        # Dry-run syntax check FIRST so a broken rule never wipes the currently active table!
+        try:
+            chk = subprocess.run(["nft", "-c", "-f", "-"], input=script, text=True, capture_output=True, timeout=15)
+            if chk.returncode != 0:
+                err = (chk.stderr or chk.stdout or "nft syntax check failed").strip()[:220]
+                return False, f"nft 语法校验未通过，已保留原有防护表: {err}"
+        except Exception as exc:
+            return False, f"nft 预校验异常，已保留原有防护表: {exc}"
         try:
             subprocess.run(["nft", "-f", "-"], input=script, text=True, check=True, capture_output=True, timeout=30)
             return True, "已加载隔离表 table inet flowwall"
         except Exception as exc:
-            # Fail-open safety: ensure broken table never blocks router traffic
-            self.teardown_table()
-            return False, f"nft 应用失败，已自动回退放行: {exc}"
+            # Keep previous table intact rather than tearing down active protections
+            return False, f"nft 应用失败，已保留原有防护表: {exc}"
 
     def teardown_table(self) -> Tuple[bool, str]:
         if self.dry_run:

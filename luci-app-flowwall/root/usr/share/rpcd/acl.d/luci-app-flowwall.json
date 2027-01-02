@@ -13,7 +13,8 @@
 					"security_logs",
 					"nft_preview",
 					"lookup_app_sigs",
-					"get_ai_config"
+					"get_ai_config",
+					"https_sites"
 				]
 			}
 		},

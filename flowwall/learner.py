@@ -35,8 +35,22 @@ from .sigdb import FORBIDDEN_GENERIC_APPS, SignatureDatabase
 #  and we only learn dedicated app CIDRs for concrete end-user applications!)
 SHARED_INFRA_KEYWORDS = (
     "cdn", "cloud", "阿里云", "腾讯云", "华为云", "百度智能云", "京东云",
-    "火山引擎", "cloudflare", "akamai", "fastly", "网宿", "代理", "节点",
+    "火山引擎", "火山云", "cloudflare", "akamai", "fastly", "网宿", "代理", "节点",
+    "openclash", "vpn", "隧道", "dns", "https服务", "网页浏览",
 )
+
+# Applications that must NEVER pin static /32 or /24 CIDRs (proxies, VPNs, DNS, generic HTTPS)
+NO_CIDR_LEARN_APPS = {
+    "OpenClash", "OpenClash 加密", "VPN/隧道", "VPN/内网穿透",
+    "DNS服务", "DNS查询", "加密DNS", "HTTPS服务", "网页浏览", "未识别",
+}
+
+# Well-known public DNS / resolver IPs that must NEVER be pinned to any app CIDR
+PUBLIC_DNS_BLOCKLIST = {
+    "119.29.29.29", "119.28.28.28", "223.5.5.5", "223.6.6.6",
+    "114.114.114.114", "114.114.115.115", "180.76.76.76",
+    "8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9",
+}
 
 # Generic shared-CDN host suffixes: many unrelated apps share these IPs, so pinning them
 # to a single app (/32 CIDR) hijacks traffic from every other app on the same CDN.
@@ -45,6 +59,8 @@ CDN_HOST_KEYWORDS = (
     "queniubg.com", "queniuck.com", "queniuuf.com", "zijieapi.com", "pglstatp-toutiao.com",
     "ctlcdn.cn", "douyinvod.com", "douyinpic.com", "bytedns1.com", "pstatp.com",
     "byteimg.com", "snssdk.com", "bytecdntp.com", "byteimgfvs.com", "douyincdn.com",
+    "aliyuncs.com", "alicdn.com", "qnydns.com", "qiniudns.com", "myqcloud.com",
+    "tliveupload.com", "tliveplay.com", "byte008.com", "bsgslb.com", "bscgslb.com",
 )
 
 UPSTREAM_GEOSITE_MIRRORS = [
@@ -344,19 +360,35 @@ class AutoLearner:
                 ]
                 existing_sigs.discard((owner, "cidr", cval))
 
+        # Lookup existing canonical (cat_id, cat_name) from compiled engine by app name
+        eng_cat_by_name: Dict[str, Tuple[str, str]] = {}
+        for _ainfo in eng.apps.values():
+            _an = str(_ainfo.get("name") or "")
+            _cid = str(_ainfo.get("category") or "")
+            _cnm = str(_ainfo.get("category_name") or "")
+            if _an and _cid and _cid != "auto_learned" and _an not in eng_cat_by_name:
+                eng_cat_by_name[_an] = (_cid, _cnm)
+        cats["auto_learned"] = "自学习特征"
+
         def _add_learned_sig(app_name: str, cat_id: str, cat_name: str, stype: str, sval: str) -> bool:
             if not app_name or app_name == "未识别" or app_name.strip().lower() in FORBIDDEN_GENERIC_APPS:
                 return False
             if stype == "cidr":
+                if app_name in NO_CIDR_LEARN_APPS or self._is_shared_infra(app_name):
+                    return False
                 if sval in shared_cidrs:
                     return False
-                if sval.split("/")[0] in self._cdn_dns_ips():
-                    shared_cidrs.add(sval)
+                ip_part = sval.split("/")[0]
+                if ip_part in PUBLIC_DNS_BLOCKLIST or ip_part in self._cdn_dns_ips():
+                    if len(shared_cidrs) < 2000:
+                        shared_cidrs.add(sval)
                     return False
                 prev_owner = cidr_owner.get(sval)
                 if prev_owner and prev_owner != app_name:
                     # Multi-app shared CDN IP detected! Evict from static CIDR pinning to prevent cross-app false positives
                     _evict_shared_cidr(sval)
+                    return False
+                if len(shared_cidrs) >= 2000:
                     return False
             key = (app_name, stype, sval)
             if key in existing_sigs:
@@ -367,7 +399,13 @@ class AutoLearner:
             if stype == "domain" and eng.domains.lookup(sval) is not None:
                 return False
 
-            cats[cat_id] = cat_name or cats.get(cat_id) or "自学习特征"
+            # Resolve real category from compiled engine if caller passed generic auto_learned
+            if cat_id == "auto_learned" and app_name in eng_cat_by_name:
+                cat_id, cat_name = eng_cat_by_name[app_name]
+            if cat_id == "auto_learned":
+                cats["auto_learned"] = "自学习特征"
+            else:
+                cats.setdefault(cat_id, cat_name or "自学习特征")
             entry = app_by_name.get(app_name)
             if entry is None:
                 aid = "auto_" + re.sub(r"[^\w]+", "_", app_name.lower()).strip("_")
@@ -501,7 +539,7 @@ class AutoLearner:
                 # Register 3-label or full CNAME host so we don't over-claim an entire shared CDN root!
                 labels = cname_t.split(".")
                 learn_dom = ".".join(labels[-3:]) if len(labels) >= 3 else cname_t
-                if not self._is_shared_infra(learn_dom):
+                if not self._is_shared_infra(learn_dom) and not any(k in learn_dom for k in CDN_HOST_KEYWORDS):
                     if _add_learned_sig(ainfo["name"], ainfo["category"], ainfo["category_name"], "domain", learn_dom):
                         added_dom += 1
             # Learn dedicated public IP /24 CIDR for non-CDN apps!
@@ -511,7 +549,7 @@ class AutoLearner:
                     if _add_learned_sig(ainfo["name"], ainfo["category"], ainfo["category_name"], "cidr", cidr_c):
                         added_nondom += 1
 
-        doc["shared_cidrs"] = sorted(shared_cidrs)[-2000:]
+        doc["shared_cidrs"] = sorted(shared_cidrs)[:2000]
         doc["apps"] = [a for a in apps_list if a.get("signatures")]
         total_added = added_nondom + added_dom
         self._save_auto_doc(doc)

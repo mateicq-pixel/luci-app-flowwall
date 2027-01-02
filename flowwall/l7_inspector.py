@@ -336,10 +336,8 @@ def inspect_l7_payload(proto: str, payload: bytes) -> L7PacketMeta:
                 q_meta = parse_tls_client_hello(q_ch, transport="q")
                 if q_meta is not None:
                     q_meta.l7_proto = "QUIC"
-                    if not q_meta.alpn:
-                        q_meta.alpn = "h3"
                     return q_meta
-            return L7PacketMeta(l7_proto="QUIC", alpn="h3")
+            return L7PacketMeta(l7_proto="QUIC", alpn="")
 
     # 8. HTTP / gRPC / WebSocket on any port
     if p == "tcp" and any(payload.startswith(m) for m in _HTTP_METHODS):

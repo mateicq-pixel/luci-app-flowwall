@@ -15,6 +15,7 @@ Security:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -24,7 +25,30 @@ import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .learner import AutoLearner, CDN_HOST_KEYWORDS, SHARED_INFRA_KEYWORDS
-from .sigdb import FORBIDDEN_GENERIC_APPS, SignatureDatabase
+from .sigdb import BUILTIN_APP_ALIASES, FORBIDDEN_GENERIC_APPS, SignatureDatabase
+
+# Fixed canonical category table — AI learner MUST map into existing canonical IDs
+# and is strictly forbidden from inventing shadow `ai_*` categories.
+CANONICAL_CAT_MAP: Dict[str, str] = {
+    "即时通讯": "im",
+    "视频与短剧": "video",
+    "音乐与流媒体": "media",
+    "AI与大模型": "ai",
+    "办公与协作": "office",
+    "游戏与平台": "game",
+    "购物与生活": "shop",
+    "电商购物": "shop",
+    "社交与资讯": "social",
+    "云服务与基础设施": "cloud",
+    "系统与网络": "net",
+    "安全与代理": "sec",
+    "网盘与下载": "download",
+    "金融与支付": "finance",
+    "出行与地图": "travel",
+    "自建与内网服务": "selfhost",
+    "网页与HTTPS服务": "https",
+    "其他应用": "other",
+}
 
 DEFAULT_AI_CONFIG: Dict[str, Any] = {
     "enabled": False,
@@ -41,7 +65,7 @@ VALID_CATEGORIES = (
     "即时通讯", "视频与短剧", "音乐与流媒体", "AI与大模型", "办公与协作",
     "游戏与平台", "购物与生活", "社交与资讯", "云服务与基础设施",
     "系统与网络", "安全与代理", "网盘与下载", "金融与支付",
-    "出行与地图", "自建与内网服务", "其他应用",
+    "出行与地图", "自建与内网服务", "网页与HTTPS服务", "其他应用",
 )
 
 BAD_AI_APP_NAMES = FORBIDDEN_GENERIC_APPS | {
@@ -255,11 +279,14 @@ class AILearner:
                     "role": "system",
                     "content": (
                         "你是资深网络流量识别与 DPI 特征库专家。根据用户提供的未识别域名列表，"
-                        "为每个你能明确识别出归属应用/品牌/服务的域名输出标准 JSON 数组。"
-                        "严格遵守：1) 绝不猜测不确定的域名（不确定就跳过或给低 confidence）；"
-                        "2) 绝不输出泛化名称（如 HTTPS、CDN、网页、未知应用、阿里云、腾讯云）；"
-                        "3) 每个条目给出最合适的中文或官方应用名、分类、可安全用于识别的精确后缀域名列表（如 root domain 或专属子域，绝不写共享 CDN 域名）。"
-                        "只输出纯 JSON 数组，不要输出任何 Markdown 解释文字。"
+                        "为每个你能明确识别的域名输出标准 JSON 数组。"
+                        "严格遵守以下归类原则（减少碎片应用，区分真正应用与普通网站）："
+                        "1) 真正的应用/主流平台/AI工具/游戏/云服务/知名 Web App（如 X/Twitter、Google Gemini、ChatGPT、DeepSeek、GitHub、YouTube、B站、抖音、微信、飞书、Spotify、淘宝、京东、拼多多、携程等）"
+                        "必须归属到统一的标准应用名（避免造重复名，如已有 DeepSeek 就不要造 DeepSeek AI，已有 Bing搜索 就不要造 必应）；"
+                        "2) 普通企业官网、政府/高校/机构门户、垂直行业资讯/评测小站、个人博客、普通网页静态资源/字体/头像/验证码站点（例如 www.cictci.com 这类普通公司官网），"
+                        "它们只是普通 HTTPS 网页或接口而非独立应用，请统一归类为 app=\"HTTPS服务\"、category=\"网页与HTTPS服务\"，严禁为每个普通小网站单独建应用；"
+                        "3) 绝不猜测不确定的域名（不确定就跳过或给低 confidence）；绝不写共享 CDN 域名；"
+                        "4) 只输出纯 JSON 数组，不要输出任何 Markdown 解释文字。"
                     ),
                 },
                 {"role": "user", "content": prompt},
@@ -380,6 +407,19 @@ class AILearner:
         added_sigs = 0
         learned_summary: List[str] = []
 
+        # Build full-DB canonical app index across ALL signature packs to prevent cross-pack duplicates
+        eng = sdb.engine
+        eng_app_by_lower: Dict[str, Tuple[str, str, str]] = {}
+        for _ainfo in eng.apps.values():
+            _nm = str(_ainfo.get("name") or "")
+            if _nm:
+                eng_app_by_lower[_nm.lower()] = (
+                    _nm,
+                    str(_ainfo.get("category") or "other"),
+                    str(_ainfo.get("category_name") or "其他应用"),
+                )
+        observed_hosts: Set[str] = {str(c.get("host") or "").strip().lower().rstrip(".") for c in candidates}
+
         for it in items:
             conf = float(it.get("confidence") or 0.0)
             if conf < min_conf:
@@ -387,10 +427,17 @@ class AILearner:
             app_name = str(it.get("app") or "").strip()
             if not app_name or len(app_name) > 32 or app_name.lower() in BAD_AI_APP_NAMES:
                 continue
-            if any(k in app_name.lower() for k in SHARED_INFRA_KEYWORDS):
+            if app_name != "HTTPS服务" and any(k in app_name.lower() for k in SHARED_INFRA_KEYWORDS):
                 continue
             cat_name = str(it.get("category") or "其他应用").strip()
-            if cat_name not in VALID_CATEGORIES:
+            # Normalize via built-in aliases & existing compiled DB to prevent duplicate app creation
+            if app_name in BUILTIN_APP_ALIASES:
+                app_name, cat_name = BUILTIN_APP_ALIASES[app_name]
+            elif app_name.lower() in eng_app_by_lower:
+                app_name, _, _eng_cn = eng_app_by_lower[app_name.lower()]
+                if cat_name not in CANONICAL_CAT_MAP:
+                    cat_name = _eng_cn
+            if cat_name not in CANONICAL_CAT_MAP:
                 cat_name = "其他应用"
             doms = it.get("domains") or []
             if isinstance(doms, str):
@@ -410,6 +457,11 @@ class AILearner:
                     continue
                 if len(dm.split(".")) < 2:
                     continue
+                # Strict anti-hallucination: only accept domains observed in this batch (exact or direct parent)
+                if not any(oh == dm or oh.endswith("." + dm) for oh in observed_hosts):
+                    continue
+                if sdb.lookup_domain_app(dm) is not None:
+                    continue
                 if ("domain", dm) in existing:
                     continue
                 valid_doms.append(dm)
@@ -417,13 +469,12 @@ class AILearner:
             if not valid_doms:
                 continue
 
-            cat_id = "ai_" + re.sub(r"[^\w]+", "_", cat_name).strip("_")
+            cat_id = CANONICAL_CAT_MAP[cat_name]
             cats[cat_id] = cat_name
             entry = app_by_name.get(app_name)
             if entry is None:
-                aid = "ai_" + re.sub(r"[^a-z0-9]+", "_", app_name.lower()).strip("_")
-                if not aid or aid == "ai":
-                    aid = f"ai_{abs(hash(app_name)) % 1000000}"
+                _slug = re.sub(r"[^a-z0-9]+", "_", app_name.lower()).strip("_")
+                aid = f"ai_{_slug}" if _slug else f"ai_{hashlib.md5(app_name.encode('utf-8')).hexdigest()[:10]}"
                 entry = {
                     "id": aid,
                     "name": app_name,

@@ -256,6 +256,17 @@ class FlowWallDaemon:
                 up INTEGER NOT NULL DEFAULT 0,
                 down INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS hourly_https_sites(
+                h INTEGER NOT NULL,
+                host TEXT NOT NULL,
+                dst TEXT NOT NULL,
+                dport INTEGER NOT NULL,
+                dev TEXT NOT NULL,
+                up INTEGER NOT NULL DEFAULT 0,
+                down INTEGER NOT NULL DEFAULT 0,
+                last_ts INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(h, host, dst, dport, dev)
+            );
             """
         )
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(hourly_flow)")}
@@ -283,6 +294,8 @@ class FlowWallDaemon:
         self.pending_proxy: Dict[int, List[int]] = collections.defaultdict(lambda: [0, 0, 0, 0])
         # Kernel nftables pure-outbound LAN accounting per hour: h -> [up, down]
         self.pending_lan: Dict[int, List[int]] = collections.defaultdict(lambda: [0, 0])
+        # 30-day HTTPS服务 per-address breakdown: (h, host, dst, dport, dev) -> [up, down, last_ts]
+        self.pending_https: Dict[Tuple[int, str, str, int, str], List[int]] = {}
         self._ct_destroy: ConntrackDestroyListener = ConntrackDestroyListener()
         self._lan_acct: Optional[LanKernelAccountant] = None
         self._lan_acct_ts: float = 0.0
@@ -1452,11 +1465,13 @@ class FlowWallDaemon:
             elif flow_dir == "router_out" and app == "未识别":
                 if dport in (53, 853) or (real_dst in PUBLIC_DNS_IPS and dport == 443):
                     app, cat, layer = "DNS服务", "系统与网络", "port"
-                elif proto == "udp" or dport in (443, 8443, 7844, 51820) or dport >= 10000:
-                    app, cat, layer = ("OpenClash" if self._clash_proxy_ips else "VPN/隧道"), "安全与代理", "l7_proto"
+                elif (real_dst in self._clash_proxy_ips
+                      or (real_dst, int(dport), proto.lower()) in self._clash_proxy_endpoints):
+                    app, cat, layer = "OpenClash", "安全与代理", "l7_proto"
 
-            # 共享 CDN 只用于本连接，不反哺设备记忆、指纹、IP 或 /24 关联。
+            # 共享 CDN 及兜底方向标签只用于本连接，不反哺设备记忆、指纹、IP 或 /24 关联。
             can_learn = (not shared_host and app != "未识别"
+                         and flow_dir not in ("router_out", "wan_vpn")
                          and app not in AGGREGATE_CDN_APPS)
             if meta_obj is not None and can_learn:
                 w_vote = max(1, min(20, (du + dd) // 4096 + 1))
@@ -1554,6 +1569,46 @@ class FlowWallDaemon:
                             (int(now), str(matched_pol.get("name") or "策略阻断"), src, dst, app, action),
                         )
 
+            # Contextual umbrella attribution: when a device hits generic ByteDance infra
+            # (字节基础服务 / 字节跳动 / 火山云) OR shared ByteDance image/static CDN hosts
+            # (douyinpic.com / byteimg.com / pstatp.com / douyincdn.com — e.g. SodaMusic album covers)
+            # while actively using a concrete ByteDance app on the same device within 120s,
+            # attribute to the most active ByteDance app on that device so SodaMusic never triggers 抖音.
+            _hs_chk = (nhost or (getattr(meta_obj, "sni_hint", "") if meta_obj else "") or "").strip().lower()
+            _is_bd_shared_cdn = bool(
+                app == "抖音"
+                and _hs_chk
+                and (_hs_chk.endswith((".douyinpic.com", ".byteimg.com", ".pstatp.com", ".douyincdn.com"))
+                     or _hs_chk in ("douyinpic.com", "byteimg.com", "pstatp.com", "douyincdn.com"))
+            )
+            if app in ("字节基础服务", "字节跳动", "火山云") or _is_bd_shared_cdn:
+                _bd_children = {
+                    "抖音": "视频与短剧", "豆包": "AI与大模型", "汽水音乐": "音乐与流媒体",
+                    "飞书": "办公与协作", "今日头条": "资讯与门户", "西瓜视频": "视频与短剧",
+                    "红果短剧": "视频与短剧", "番茄小说": "阅读与资讯", "剪映": "工具与应用",
+                }
+                _now_bd = int(now)
+                _best_bd = None
+                _best_score = (-1, -1)
+                for _cand, _cand_cat in _bd_children.items():
+                    if _is_bd_shared_cdn and _cand == "抖音":
+                        # Only let 抖音 win shared image CDN if 抖音 itself has recent higher activity than peers
+                        _rec = self.dev_app_last_seen.get((src, _cand))
+                        if _rec and (_now_bd - _rec[0]) <= 120:
+                            _sc = (int(_rec[2] or 0), int(_rec[0]))
+                            if _sc > _best_score:
+                                _best_score = _sc
+                                _best_bd = (_cand, _cand_cat)
+                        continue
+                    _rec = self.dev_app_last_seen.get((src, _cand))
+                    if _rec and (_now_bd - _rec[0]) <= 120:
+                        _sc = (int(_rec[2] or 0), int(_rec[0]))
+                        if _sc > _best_score:
+                            _best_score = _sc
+                            _best_bd = (_cand, _cand_cat)
+                if _best_bd:
+                    app, cat = _best_bd
+
             # Accumulate telemetry & deduplicated wall-clock usage duration
             self.layer_bytes[layer] += du + dd
             self._rt_ring.append((now, layer, du + dd))
@@ -1578,6 +1633,16 @@ class FlowWallDaemon:
             pdb[0] += du
             pdb[1] += dd
             pdb[2] += dur_inc
+            if app == "HTTPS服务":
+                _hs_h = (nhost or (getattr(meta_obj, "sni_hint", "") if meta_obj else "") or "").strip().lower()
+                _hsk = (h_bucket, _hs_h, real_dst, int(dport), src)
+                _hsv = self.pending_https.get(_hsk)
+                if _hsv is None:
+                    self.pending_https[_hsk] = [du, dd, now_i]
+                else:
+                    _hsv[0] += du
+                    _hsv[1] += dd
+                    _hsv[2] = now_i
             if app == "未识别":
                 _puk = (h_bucket, real_dst, dport, proto.upper())
                 _puv = self.pending_unk.get(_puk)
@@ -1637,12 +1702,13 @@ class FlowWallDaemon:
         return processed
 
     def flush_db(self, now: float) -> None:
-        if not self.pending_db and not self.pending_unk and not self.pending_proxy and not self.pending_lan:
+        if not self.pending_db and not self.pending_unk and not self.pending_proxy and not self.pending_lan and not self.pending_https:
             return
         rows = [(k[0], k[1], k[2], k[3], k[4], k[5], int(v[0]), int(v[1]), int(round(v[2]))) for k, v in self.pending_db.items()]
         urows = [(k[0], k[1], k[2], k[3], str(v[1] or ""), str(v[2] or ""), int(v[0]), int(vals[3])) for k, vals in self.pending_unk.items() for v in (vals,)]
         prows = [(int(h), int(v[0]), int(v[1]), int(v[2]), int(v[3])) for h, v in self.pending_proxy.items() if sum(v) > 0]
         lrows = [(int(h), int(v[0]), int(v[1])) for h, v in self.pending_lan.items() if (v[0] + v[1]) > 0]
+        hsrows = [(k[0], k[1], k[2], k[3], k[4], int(v[0]), int(v[1]), int(v[2])) for k, v in self.pending_https.items() if (v[0] + v[1]) > 0]
         with self.db:
             if rows:
                 self.db.executemany(
@@ -1685,15 +1751,26 @@ class FlowWallDaemon:
                     """,
                     lrows,
                 )
+            if hsrows:
+                self.db.executemany(
+                    """
+                    INSERT INTO hourly_https_sites(h,host,dst,dport,dev,up,down,last_ts) VALUES(?,?,?,?,?,?,?,?)
+                    ON CONFLICT(h,host,dst,dport,dev)
+                    DO UPDATE SET up=up+excluded.up, down=down+excluded.down, last_ts=MAX(last_ts, excluded.last_ts)
+                    """,
+                    hsrows,
+                )
             self.db.execute("DELETE FROM hourly_flow WHERE h < ?", (int(now) - 32 * 86400,))
             self.db.execute("DELETE FROM hourly_unknown WHERE h < ?", (int(now) - 32 * 86400,))
             self.db.execute("DELETE FROM hourly_proxy_ledger WHERE h < ?", (int(now) - 32 * 86400,))
             self.db.execute("DELETE FROM hourly_lan_acct WHERE h < ?", (int(now) - 32 * 86400,))
+            self.db.execute("DELETE FROM hourly_https_sites WHERE h < ?", (int(now) - 30 * 86400,))
             self.db.execute("DELETE FROM policy_hits WHERE ts < ?", (int(now) - 7 * 86400,))
         self.pending_db.clear()
         self.pending_unk.clear()
         self.pending_proxy.clear()
         self.pending_lan.clear()
+        self.pending_https.clear()
 
     def _query_lan_acct(self, cutoff: int) -> Tuple[int, int]:
         lu = ld = 0

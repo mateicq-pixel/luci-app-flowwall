@@ -50,6 +50,7 @@ var callSaveCfg = rpc.declare({
 var callSaveUserRules = rpc.declare({ object: 'luci.flowwall', method: 'save_user_rules', params: ['aliases', 'domains'], expect: {} });
 var callLookupAppSigs = rpc.declare({ object: 'luci.flowwall', method: 'lookup_app_sigs', params: ['query'], expect: {} });
 var callGetAiCfg = rpc.declare({ object: 'luci.flowwall', method: 'get_ai_config', expect: {} });
+var callHttpsSites = rpc.declare({ object: 'luci.flowwall', method: 'https_sites', expect: {} });
 var callSaveAiCfg = rpc.declare({
 	object: 'luci.flowwall',
 	method: 'save_ai_config',
@@ -508,6 +509,104 @@ function samplePercent(sample, field) {
 		? Number(sample[field]).toFixed(2) + '%' : '—';
 }
 
+function openHttpsSitesModal(view, initDev) {
+	hideFlowTip();
+	var body = E('div', { style: 'min-width:min(760px,88vw);' }, [
+		E('div', { style: 'color:#64748b;font-size:13px;padding:18px 0;text-align:center;' }, '正在加载近 30 天 HTTPS服务 访问地址明细…')
+	]);
+	ui.showModal('HTTPS服务 · 近 30 天访问地址明细', [
+		body,
+		E('div', { class: 'right', style: 'margin-top:12px;' }, [
+			E('button', { type: 'button', class: 'btn cbi-button-neutral', click: ui.hideModal }, '关闭')
+		])
+	]);
+	callHttpsSites().then(function(res) {
+		var allItems = (res && res.items) || [];
+		var qIn = E('input', {
+			class: 'cbi-input-text',
+			placeholder: '按域名、IP 或终端名筛选…',
+			value: initDev || '',
+			style: 'width:240px;'
+		});
+		var tblWrap = E('div', { style: 'max-height:440px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:8px;' });
+		var summaryEl = E('div', { style: 'font-size:12px;color:#475569;' });
+
+		function renderRows() {
+			var q = (qIn.value || '').trim().toLowerCase();
+			var shown = q ? allItems.filter(function(it) {
+				var hay = (String(it.addr || '') + ' ' + String(it.dst || '') + ' ' + (it.devices || []).join(' ')).toLowerCase();
+				return hay.indexOf(q) !== -1;
+			}) : allItems;
+			var sumB = shown.reduce(function(s, it) { return s + Number(it.total || 0); }, 0);
+			summaryEl.textContent = '共 ' + shown.length + ' 个地址 · 累计流量 ' + fmtBytes(sumB) + ' · 系统自动仅保留最近 30 天记录';
+			tblWrap.innerHTML = '';
+			if (!shown.length) {
+				tblWrap.appendChild(E('div', { style: 'padding:22px;text-align:center;color:#94a3b8;font-size:13px;' },
+					allItems.length ? '没有匹配筛选条件的地址' : '暂无近 30 天 HTTPS服务 访问记录（新产生的 HTTPS服务 流量将自动记录于此）'));
+				return;
+			}
+			tblWrap.appendChild(E('table', { class: 'table', style: 'font-size:12.5px;margin:0;' }, [
+				E('tr', { class: 'tr table-titles', style: 'position:sticky;top:0;z-index:1;background:#f8fafc;' }, [
+					E('th', { class: 'th' }, '访问地址 (域名 / IP)'),
+					E('th', { class: 'th' }, '访问终端'),
+					E('th', { class: 'th' }, '消耗流量'),
+					E('th', { class: 'th' }, '最近访问'),
+					E('th', { class: 'th' }, '操作')
+				])
+			].concat(shown.map(function(it) {
+				var addrNode = it.host
+					? E('a', { href: 'https://' + it.host, target: '_blank', rel: 'noopener noreferrer', style: 'font-family:monospace;color:#0284c7;text-decoration:none;' }, it.host)
+					: E('span', { style: 'font-family:monospace;color:#334155;' }, it.addr);
+				return E('tr', { class: 'tr' }, [
+					E('td', { class: 'td', style: 'max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, [
+						addrNode,
+						(it.host && it.dst) ? E('div', { style: 'font-size:10.5px;color:#94a3b8;font-family:monospace;' }, it.dst + ':' + (it.dport || 443)) : ''
+					]),
+					E('td', { class: 'td', style: 'font-size:12px;color:#334155;' }, (it.devices || []).join('、') || '—'),
+					E('td', { class: 'td', style: 'font-variant-numeric:tabular-nums;white-space:nowrap;' }, [
+						E('div', { style: 'font-weight:700;color:#0f172a;' }, fmtBytes(it.total)),
+						E('div', { style: 'font-size:10.5px;color:#64748b;' }, '↓' + fmtBytes(it.down) + ' ↑' + fmtBytes(it.up))
+					]),
+					E('td', { class: 'td', style: 'font-size:11.5px;color:#64748b;white-space:nowrap;' }, fmtDateTime(it.last_ts)),
+					E('td', { class: 'td', style: 'white-space:nowrap;' }, E('button', {
+						type: 'button',
+						class: 'btn cbi-button cbi-button-neutral',
+						style: 'padding:2px 8px;font-size:11.5px;',
+						title: '若该站点实际是独立应用，可一键拆分为独立应用',
+						click: function() {
+							var nm = prompt('将「' + (it.host || it.dst) + '」归类为哪个独立应用？', '');
+							if (!nm || !nm.trim()) return;
+							callClassifyUnknown(it.dst || '', it.host || '', nm.trim(), '自定义').then(function(r) {
+								ui.addNotification(null, E('p', r.message || ''), r.ok ? 'info' : 'error');
+								if (view && view.reloadAll) view.reloadAll();
+							});
+						}
+					}, '归为应用'))
+				]);
+			}))));
+		}
+		qIn.addEventListener('input', renderRows);
+		renderRows();
+		body.innerHTML = '';
+		body.appendChild(E('div', { style: 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;' }, [
+			summaryEl,
+			E('div', { style: 'display:flex;gap:6px;align-items:center;' }, [
+				qIn,
+				initDev ? E('button', {
+					type: 'button',
+					class: 'btn cbi-button cbi-button-neutral',
+					style: 'padding:2px 8px;font-size:12px;',
+					click: function() { qIn.value = ''; renderRows(); }
+				}, '看全部终端') : ''
+			])
+		]));
+		body.appendChild(tblWrap);
+	}).catch(function(err) {
+		body.innerHTML = '';
+		body.appendChild(E('div', { style: 'color:#dc2626;font-size:13px;padding:14px 0;' }, '加载失败：' + (err && err.message || err)));
+	});
+}
+
 function liveApps(view) {
 	var lv = view._liveData;
 	if (!lv || Date.now() - view._liveAt > 8000) return null;
@@ -951,15 +1050,18 @@ return view.extend({
 		function buildActiveNodes(apps) {
 			var nodes = apps.map(function(a) {
 				var dl = devLabel(a, 2);
+				var isHttps = a.app === 'HTTPS服务';
 				return E('div', {
-					style: 'display:flex;flex-direction:column;align-items:center;gap:4px;flex:1 1 0;min-width:0;cursor:default;',
+					style: 'display:flex;flex-direction:column;align-items:center;gap:4px;flex:1 1 0;min-width:0;cursor:' + (isHttps ? 'pointer;' : 'default;'),
+					title: isHttps ? '点击查看近 30 天访问的 HTTPS 地址与流量明细' : '',
+					click: isHttps ? function() { openHttpsSitesModal(self, chosenT ? (chosenT.name || chosenT.ip) : ''); } : null,
 					mouseenter: function(ev) { if (renderFlowTip(a)) placeFlowTip(ev); },
 					mousemove: function(ev) { placeFlowTip(ev); },
 					mouseleave: hideFlowTip
 				}, [
 					appIcon(a.app, 34),
 					E('span', {
-						style: 'font-size:11.5px;color:#334155;text-align:center;line-height:1.22;max-width:100%;white-space:normal;word-break:break-word;overflow-wrap:anywhere;'
+						style: 'font-size:11.5px;color:' + (isHttps ? '#0284c7;text-decoration:underline dotted;' : '#334155;') + 'text-align:center;line-height:1.22;max-width:100%;white-space:normal;word-break:break-word;overflow-wrap:anywhere;'
 					}, a.app),
 					dl ? E('span', {
 						style: 'font-size:10px;color:#94a3b8;text-align:center;line-height:1.15;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'
@@ -1005,15 +1107,18 @@ return view.extend({
 		var maxAppDur = Math.max.apply(null, [1].concat(durationApps.map(function(a) { return a.dur_sec || 0; })));
 
 		function rankLabel(a, i) {
+			var isHttps = a.app === 'HTTPS服务';
 			return E('span', {
-				style: 'display:inline-flex;align-items:center;gap:6px;font-weight:600;color:#0f172a;cursor:default;min-width:0;flex:1;overflow:hidden;',
+				style: 'display:inline-flex;align-items:center;gap:6px;font-weight:600;color:' + (isHttps ? '#0284c7;' : '#0f172a;') + 'cursor:' + (isHttps ? 'pointer;' : 'default;') + 'min-width:0;flex:1;overflow:hidden;',
+				title: isHttps ? '点击查看近 30 天访问的 HTTPS 地址与流量明细' : '',
+				click: isHttps ? function() { openHttpsSitesModal(self, chosenT ? (chosenT.name || chosenT.ip) : ''); } : null,
 				mouseenter: function(ev) { if (renderFlowTip(a)) placeFlowTip(ev); },
 				mousemove: function(ev) { placeFlowTip(ev); },
 				mouseleave: hideFlowTip
 			}, [
 				E('span', { style: 'font-size:11px;color:#94a3b8;width:16px;flex:none;' }, (i < 9 ? '0' : '') + (i + 1)),
 				appIcon(a.app, 20),
-				E('span', { style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;' }, a.app),
+				E('span', { style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;' + (isHttps ? 'text-decoration:underline dotted;' : '') }, a.app),
 				a.category ? E('span', { style: 'font-size:10.5px;font-weight:400;padding:1px 6px;border-radius:999px;background:#f1f5f9;color:#475569;white-space:nowrap;flex:none;' }, a.category) : ''
 			]);
 		}
@@ -1021,39 +1126,47 @@ return view.extend({
 		var rankBy = self.rankBy || 'dur';
 		var rankRows = (rankBy === 'dur' ? durationApps : trafficApps).slice().sort(function(a, b) {
 			return rankBy === 'dur' ? ((b.dur_sec || 0) - (a.dur_sec || 0)) : ((b.total || 0) - (a.total || 0));
-		}).slice(0, 10);
+		});
 
 		var rankToggle = E('div', { style: 'display:flex;gap:6px;align-items:center;' }, [
 			E('button', {
 				type: 'button',
 				style: 'font-size:12px;padding:3px 12px;border-radius:999px;border:1px solid ' + (rankBy === 'dur' ? '#c4b5fd' : '#e2e8f0') + ';background:' + (rankBy === 'dur' ? '#f5f3ff' : '#fff') + ';color:' + (rankBy === 'dur' ? '#6d28d9' : '#64748b') + ';font-weight:' + (rankBy === 'dur' ? '700' : '500') + ';cursor:pointer;',
-				click: function() { self.rankBy = 'dur'; self.rerenderTabs(); }
+				click: function() { self.rankBy = 'dur'; self._rankScrollTop = 0; self.rerenderTabs(); }
 			}, '时长'),
 			E('button', {
 				type: 'button',
 				style: 'font-size:12px;padding:3px 12px;border-radius:999px;border:1px solid ' + (rankBy === 'bytes' ? '#93c5fd' : '#e2e8f0') + ';background:' + (rankBy === 'bytes' ? '#eff6ff' : '#fff') + ';color:' + (rankBy === 'bytes' ? '#1d4ed8' : '#64748b') + ';font-weight:' + (rankBy === 'bytes' ? '700' : '500') + ';cursor:pointer;',
-				click: function() { self.rankBy = 'bytes'; self.rerenderTabs(); }
+				click: function() { self.rankBy = 'bytes'; self._rankScrollTop = 0; self.rerenderTabs(); }
 			}, '流量')
 		]);
 
+		var rankListBox = rankRows.length ? E('div', {
+			style: 'max-height:540px;overflow-y:auto;padding-right:6px;',
+			scroll: function(ev) { self._rankScrollTop = ev.currentTarget.scrollTop; }
+		}, rankRows.map(function(a, i) {
+			var primaryTxt = rankBy === 'dur' ? fmtDur(a.dur_sec) : fmtBytes(a.total);
+			var subLeft = (a.devices && a.devices.length) ? ('👤 ' + devLabel(a, 3)) : '';
+			var subRight = rankBy === 'dur'
+				? ('↓' + fmtBytes(a.down) + ' ↑' + fmtBytes(a.up))
+				: ('↓' + fmtBytes(a.down) + ' ↑' + fmtBytes(a.up) + ' · ' + fmtDur(a.dur_sec));
+			var pctVal = rankBy === 'dur' ? ((a.dur_sec || 0) * 100) / maxAppDur : ((a.total || 0) * 100) / maxAppBytes;
+			if (a.gap) {
+				subLeft = '未采集 ' + fmtBytes(a.gap);
+				subRight = '已采集未识别 ' + fmtBytes(a.total - a.gap);
+			}
+			return makeBar(rankLabel(a, i), pctVal, primaryTxt, rankBy === 'dur' ? '#8b5cf6' : '#3b82f6', subLeft, subRight);
+		})) : E('div', { style: 'color:#94a3b8;font-size:13px;' }, '等待首个周期统计数据…');
+		if (rankRows.length && self._rankScrollTop) {
+			setTimeout(function() { rankListBox.scrollTop = self._rankScrollTop; }, 0);
+		}
+
 		var rankCard = E('div', { style: '' }, [
 			E('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;' }, [
-				E('h4', { style: 'margin:0;font-size:15px;font-weight:700;' }, rankBy === 'dur' ? '应用时长排行（Top 10）' : '应用流量排行（Top 10）'),
+				E('h4', { style: 'margin:0;font-size:15px;font-weight:700;' }, (rankBy === 'dur' ? '应用时长排行' : '应用流量排行') + '（共 ' + rankRows.length + ' 项）'),
 				rankToggle
 			]),
-			rankRows.length ? E('div', {}, rankRows.map(function(a, i) {
-				var primaryTxt = rankBy === 'dur' ? fmtDur(a.dur_sec) : fmtBytes(a.total);
-				var subLeft = (a.devices && a.devices.length) ? ('👤 ' + devLabel(a, 3)) : '';
-				var subRight = rankBy === 'dur'
-					? ('↓' + fmtBytes(a.down) + ' ↑' + fmtBytes(a.up))
-					: ('↓' + fmtBytes(a.down) + ' ↑' + fmtBytes(a.up) + ' · ' + fmtDur(a.dur_sec));
-				var pctVal = rankBy === 'dur' ? ((a.dur_sec || 0) * 100) / maxAppDur : ((a.total || 0) * 100) / maxAppBytes;
-				if (a.gap) {
-					subLeft = '未采集 ' + fmtBytes(a.gap);
-					subRight = '已采集未识别 ' + fmtBytes(a.total - a.gap);
-				}
-				return makeBar(rankLabel(a, i), pctVal, primaryTxt, rankBy === 'dur' ? '#8b5cf6' : '#3b82f6', subLeft, subRight);
-			})) : E('div', { style: 'color:#94a3b8;font-size:13px;' }, '等待首个周期统计数据…')
+			rankListBox
 		]);
 
 		var tot = Number(_rl.total_bytes || 0);
@@ -1361,20 +1474,42 @@ return view.extend({
 			}, '保存自动化与性能策略')
 		]);
 
-		// 2b. Unidentified Top 15 Flows + 1-Click Classify
-		var unkTop = data.unknown_top || [];
+		// 2b. Unidentified Flows (Top 10 viewport height + smooth vertical scroll) + 1-Click Classify
+		var unkAll = data.unknown_top || [];
+		var knownAppNames = Array.from(new Set(((appsData && appsData.apps) || []).map(function(a) { return a.name; }).filter(Boolean))).sort();
+		var appDatalistId = 'fw-known-apps-dl';
+		var appDatalist = E('datalist', { id: appDatalistId }, knownAppNames.map(function(nm) {
+			return E('option', { value: nm });
+		}));
 		var secUnknown = E('div', { style: 'background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px;margin-bottom:14px;' }, [
-			E('h4', { style: 'margin:0 0 8px 0;font-size:15px;' }, '当前未识别流量 Top 15（一键归类入库）'),
-			unkTop.length ? E('div', { class: 'fw-table-wrap' }, [
+			appDatalist,
+			E('div', { style: 'display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;' }, [
+				E('h4', { style: 'margin:0;font-size:15px;' }, '当前未识别流量（一键归类入库 · 共 ' + unkAll.length + ' 条）'),
+				unkAll.length > 10 ? E('span', { style: 'font-size:12px;color:#64748b;' }, '默认展示前 10 条，向下滑动查看全部') : ''
+			]),
+			unkAll.length ? E('div', { class: 'fw-table-wrap', style: 'max-height:440px;overflow-y:auto;' }, [
 				E('table', { class: 'table', style: 'font-size:12.5px;' }, [
-					E('tr', { class: 'tr table-titles' }, [
+					E('tr', { class: 'tr table-titles', style: 'position:sticky;top:0;z-index:1;background:#f8fafc;' }, [
 						E('th', { class: 'th' }, '目标 IP : 端口'),
 						E('th', { class: 'th' }, '抓到的 Host / UA'),
 						E('th', { class: 'th' }, '流量'),
 						E('th', { class: 'th' }, '一键归类')
 					])
-				].concat(unkTop.map(function(u) {
-					var inApp = E('input', { class: 'cbi-input-text', placeholder: '输入应用名 如 某网盘', style: 'width:150px;' });
+				].concat(unkAll.map(function(u) {
+					var doClassify = function() {
+						if (!inApp.value.trim()) { ui.addNotification(null, E('p', '请先输入归属应用名'), 'warning'); return; }
+						callClassifyUnknown(u.dst, u.host || '', inApp.value.trim(), '自定义').then(function(r) {
+							ui.addNotification(null, E('p', r.message || ''), r.ok ? 'info' : 'error');
+							self.reloadAll();
+						});
+					};
+					var inApp = E('input', {
+						class: 'cbi-input-text',
+						list: appDatalistId,
+						placeholder: '输入或选择应用名（回车归类）',
+						style: 'width:190px;',
+						keydown: function(ev) { if (ev.key === 'Enter') { ev.preventDefault(); doClassify(); } }
+					});
 					return E('tr', { class: 'tr' }, [
 						E('td', { class: 'td', style: 'font-family:monospace;' }, u.dst + ':' + u.dport + ' (' + u.proto + ')'),
 						E('td', { class: 'td', style: 'max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, u.host || u.ua || '纯 IP 直连'),
@@ -1384,13 +1519,7 @@ return view.extend({
 							E('button', {
 								class: 'btn cbi-button cbi-button-apply',
 								style: 'padding:2px 10px;font-size:12px;',
-								click: function() {
-									if (!inApp.value.trim()) { ui.addNotification(null, E('p', '请先输入归属应用名'), 'warning'); return; }
-									callClassifyUnknown(u.dst, u.host || '', inApp.value.trim(), '自定义').then(function(r) {
-										ui.addNotification(null, E('p', r.message || ''), r.ok ? 'info' : 'error');
-										self.reloadAll();
-									});
-								}
+								click: doClassify
 							}, '归类')
 						]))
 					]);
@@ -1599,35 +1728,41 @@ return view.extend({
 		var customApps = ((appsData && appsData.apps) || []).filter(function(a) { return a.is_custom; });
 
 		var secRules = E('div', { style: 'background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px;margin-bottom:14px;' }, [
-			E('h4', { style: 'margin:0 0 10px 0;font-size:15px;' }, '1. 自定义应用改名 / 合并规则（热生效，更新不覆盖）'),
-			E('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;' }, [
-				inOld, E('span', {}, '→'), inNew, selCatA,
+			E('h4', { style: 'margin:0 0 10px 0;font-size:15px;' }, '1. 添加应用（手动添加 / 自动联网获取特征并回显，秒级热生效）'),
+			E('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;' }, [
+				inName, btnLookup
+			]),
+			E('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:8px;' }, [
+				inId, inCatId, inCatName
+			]),
+			lookupBox,
+			inSigs,
+			E('div', { style: 'display:flex;gap:12px;align-items:center;margin-top:10px;margin-bottom:14px;flex-wrap:wrap;' }, [
+				E('label', { style: 'display:flex;align-items:center;gap:6px;font-size:13px;' }, [chkReplace, '覆盖该应用原有特征']),
 				E('button', {
-					class: 'btn cbi-button cbi-button-add',
+					class: 'btn cbi-button cbi-button-apply',
 					click: function() {
-						if (!inOld.value.trim() || !inNew.value.trim()) return;
-						aliases[inOld.value.trim()] = [inNew.value.trim(), selCatA.value];
-						callSaveUserRules(aliases, udomains).then(function(r) {
-							ui.addNotification(null, E('p', r.message || '已保存'), 'info');
-							self.reloadAll();
+						var nm = inName.value.trim();
+						var aid = inId.value.trim();
+						if (!nm && !aid) { ui.addNotification(null, E('p', '请先填写应用名称'), 'warning'); return; }
+						callUpsertApp(aid, nm || aid, inCatId.value.trim() || 'custom', inCatName.value.trim() || '自定义应用', inSigs.value, chkReplace.checked).then(function(res) {
+							ui.addNotification(null, E('p', res.message || ''), res.ok ? 'info' : 'error');
+							if (res.ok) self.reloadAll();
 						});
 					}
-				}, '添加改名规则')
+				}, '保存应用并热生效')
 			]),
-			aliasKeys.length ? E('table', { class: 'table', style: 'margin-bottom:14px;' }, aliasKeys.map(function(k) {
+			customApps.length ? E('table', { class: 'table', style: 'margin-bottom:16px;' }, customApps.map(function(a) {
 				return E('tr', { class: 'tr' }, [
-					E('td', { class: 'td' }, k),
-					E('td', { class: 'td', style: 'font-weight:600;' }, aliases[k][0]),
-					E('td', { class: 'td' }, aliases[k][1]),
+					E('td', { class: 'td' }, [appIcon(a.name, 20), ' ', E('strong', { style: 'margin-left:6px;' }, a.name), ' (', a.id, ')']),
+					E('td', { class: 'td' }, a.category_name),
+					E('td', { class: 'td' }, a.sig_count + ' 条特征'),
 					E('td', { class: 'td' }, E('button', {
 						class: 'btn cbi-button cbi-button-remove',
-						click: function() {
-							delete aliases[k];
-							callSaveUserRules(aliases, udomains).then(function() { self.reloadAll(); });
-						}
+						click: function() { callDeleteApp(a.id).then(function() { self.reloadAll(); }); }
 					}, '删除'))
 				]);
-			})) : E('div', { style: 'font-size:12.5px;color:#94a3b8;margin-bottom:14px;' }, '暂无自定义改名规则'),
+			})) : '',
 
 			E('h4', { style: 'margin:10px 0 10px 0;font-size:15px;' }, '2. 自定义域名映射规则（秒级热重载）'),
 			E('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;' }, [
@@ -1660,41 +1795,35 @@ return view.extend({
 				]);
 			})) : E('div', { style: 'font-size:12.5px;color:#94a3b8;margin-bottom:16px;' }, '暂无自定义域名规则'),
 
-			E('h4', { style: 'margin:10px 0 10px 0;font-size:15px;' }, '3. 添加应用（手动添加 / 自动联网获取特征并回显，秒级热生效）'),
-			E('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;' }, [
-				inName, btnLookup
-			]),
-			E('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:8px;' }, [
-				inId, inCatId, inCatName
-			]),
-			lookupBox,
-			inSigs,
-			E('div', { style: 'display:flex;gap:12px;align-items:center;margin-top:10px;flex-wrap:wrap;' }, [
-				E('label', { style: 'display:flex;align-items:center;gap:6px;font-size:13px;' }, [chkReplace, '覆盖该应用原有特征']),
+			E('h4', { style: 'margin:10px 0 10px 0;font-size:15px;' }, '3. 自定义应用改名 / 合并规则（热生效，更新不覆盖）'),
+			E('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;' }, [
+				inOld, E('span', {}, '→'), inNew, selCatA,
 				E('button', {
-					class: 'btn cbi-button cbi-button-apply',
+					class: 'btn cbi-button cbi-button-add',
 					click: function() {
-						var nm = inName.value.trim();
-						var aid = inId.value.trim();
-						if (!nm && !aid) { ui.addNotification(null, E('p', '请先填写应用名称'), 'warning'); return; }
-						callUpsertApp(aid, nm || aid, inCatId.value.trim() || 'custom', inCatName.value.trim() || '自定义应用', inSigs.value, chkReplace.checked).then(function(res) {
-							ui.addNotification(null, E('p', res.message || ''), res.ok ? 'info' : 'error');
-							if (res.ok) self.reloadAll();
+						if (!inOld.value.trim() || !inNew.value.trim()) return;
+						aliases[inOld.value.trim()] = [inNew.value.trim(), selCatA.value];
+						callSaveUserRules(aliases, udomains).then(function(r) {
+							ui.addNotification(null, E('p', r.message || '已保存'), 'info');
+							self.reloadAll();
 						});
 					}
-				}, '保存应用并热生效')
+				}, '添加改名规则')
 			]),
-			customApps.length ? E('table', { class: 'table', style: 'margin-top:12px;' }, customApps.map(function(a) {
+			aliasKeys.length ? E('table', { class: 'table', style: 'margin-bottom:6px;' }, aliasKeys.map(function(k) {
 				return E('tr', { class: 'tr' }, [
-					E('td', { class: 'td' }, [appIcon(a.name, 20), ' ', E('strong', { style: 'margin-left:6px;' }, a.name), ' (', a.id, ')']),
-					E('td', { class: 'td' }, a.category_name),
-					E('td', { class: 'td' }, a.sig_count + ' 条特征'),
+					E('td', { class: 'td' }, k),
+					E('td', { class: 'td', style: 'font-weight:600;' }, aliases[k][0]),
+					E('td', { class: 'td' }, aliases[k][1]),
 					E('td', { class: 'td' }, E('button', {
 						class: 'btn cbi-button cbi-button-remove',
-						click: function() { callDeleteApp(a.id).then(function() { self.reloadAll(); }); }
+						click: function() {
+							delete aliases[k];
+							callSaveUserRules(aliases, udomains).then(function() { self.reloadAll(); });
+						}
 					}, '删除'))
 				]);
-			})) : ''
+			})) : E('div', { style: 'font-size:12.5px;color:#94a3b8;' }, '暂无自定义改名规则')
 		]);
 
 		// 5. Historical Snapshots + 6. Persistent Auto-Update Logs
@@ -1731,7 +1860,7 @@ return view.extend({
 			}, ((logsData && logsData.lines && logsData.lines.length) ? logsData.lines.join('\n') : '暂无自动化更新日志'))
 		]);
 
-		return E('div', {}, [secOverview, secSchedule, secUnknown, secAiLearn, secPcap, secRules, secSnapsAndLogs]);
+		return E('div', {}, [secOverview, secAiLearn, secUnknown, secRules, secSchedule, secPcap, secSnapsAndLogs]);
 	},
 
 	// ==================================================================
@@ -1875,15 +2004,20 @@ return view.extend({
 			style: 'display:grid;grid-template-columns:repeat(auto-fill, minmax(265px, 1fr));gap:10px;'
 		}, gridApps.map(function(a) {
 			var col = ACT_COLORS[a.action] || '#64748b';
+			var isHttps = a.app === 'HTTPS服务';
 			return E('div', {
 				style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border-radius:10px;border:1px solid ' +
 					(a.blocked ? '#fecaca;background:#fef2f2;' : (a.active_now ? '#bbf7d0;background:#f0fdf4;' : '#e2e8f0;background:#f8fafc;'))
 			}, [
-				E('div', { style: 'display:flex;align-items:center;gap:8px;min-width:0;flex:1;' }, [
+				E('div', {
+					style: 'display:flex;align-items:center;gap:8px;min-width:0;flex:1;' + (isHttps ? 'cursor:pointer;' : ''),
+					title: isHttps ? '点击查看近 30 天访问的 HTTPS 地址与流量明细' : '',
+					click: isHttps ? function() { openHttpsSitesModal(self, curTerm ? (curTerm.name || curTerm.ip) : ''); } : null
+				}, [
 					appIcon(a.app, 24),
 					E('div', { style: 'min-width:0;flex:1;' }, [
 						E('div', { style: 'display:flex;align-items:center;gap:6px;' }, [
-							E('strong', { style: 'font-size:13px;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;' }, a.app),
+							E('strong', { style: 'font-size:13px;color:' + (isHttps ? '#0284c7;text-decoration:underline dotted;' : '#0f172a;') + 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;' }, a.app),
 							E('span', { style: 'flex:0 0 auto;padding:1px 6px;border-radius:999px;font-size:10px;color:#fff;background:' + col + ';white-space:nowrap;' }, a.action)
 						]),
 						E('div', { style: 'font-size:11px;color:#64748b;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;' },
@@ -2067,10 +2201,14 @@ return view.extend({
 				var targetScope = self.policyTerm !== '*' ? self.policyTerm : '*';
 
 				return E('tr', { class: 'tr', 'data-fw-app-search': (String(a.app || '') + ' ' + String(a.category || '')).toLowerCase() }, [
-					E('td', { class: 'td' }, E('div', { style: 'display:flex;align-items:center;gap:9px;' }, [
+					E('td', { class: 'td' }, E('div', {
+						style: 'display:flex;align-items:center;gap:9px;' + (a.app === 'HTTPS服务' ? 'cursor:pointer;' : ''),
+						title: a.app === 'HTTPS服务' ? '点击查看近 30 天访问的 HTTPS 地址与流量明细' : '',
+						click: a.app === 'HTTPS服务' ? function() { openHttpsSitesModal(self, curTerm ? (curTerm.name || curTerm.ip) : ''); } : null
+					}, [
 						appIcon(a.app, 26),
 						E('div', {}, [
-							E('div', { style: 'font-weight:700;color:#0f172a;display:flex;align-items:center;gap:6px;' }, [
+							E('div', { style: 'font-weight:700;color:' + (a.app === 'HTTPS服务' ? '#0284c7;text-decoration:underline dotted;' : '#0f172a;') + 'display:flex;align-items:center;gap:6px;' }, [
 								a.app,
 								a.active_now ? E('span', { style: 'width:7px;height:7px;border-radius:50%;background:#16a34a;display:inline-block;', title: '当前正在活跃传输' }) : ''
 							]),

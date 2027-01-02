@@ -348,6 +348,7 @@ def main() -> None:
             "save_user_rules": {"aliases": {}, "domains": {}},
             "lookup_app_sigs": {"query": "str"},
             "get_ai_config": {},
+        "https_sites": {},
             "save_ai_config": {"enabled": False, "api_url": "str", "model": "str", "api_key": "str", "run_hour": 3, "max_domains_per_run": 30},
             "run_ai_learn": {},
             "upsert_app": {
@@ -538,6 +539,67 @@ def main() -> None:
                 res = AILearner(CONFIG_DIR, DATA_DIR).load_public_config()
             except Exception as exc:
                 res = {"ok": False, "message": str(exc)}
+        elif method == "https_sites":
+            import sqlite3, time
+            db_p = os.path.join(DATA_DIR, "flowwall.db")
+            cutoff = (int(time.time()) - 30 * 86400) // 3600 * 3600
+            ip_name = {}
+            try:
+                st = _read_json(os.path.join(RUNTIME_DIR, "status.json"), {})
+                for t in (st.get("terminals") or []):
+                    if t.get("ip"):
+                        ip_name[str(t["ip"])] = str(t.get("name") or t["ip"])
+            except Exception:
+                pass
+            agg = {}
+            if os.path.exists(db_p):
+                try:
+                    conn = sqlite3.connect(f"file:{db_p}?mode=ro", uri=True, timeout=3)
+                    rows = conn.execute(
+                        "SELECT host, dst, dport, dev, SUM(up), SUM(down), MAX(last_ts) "
+                        "FROM hourly_https_sites WHERE h >= ? GROUP BY host, dst, dport, dev",
+                        (cutoff,),
+                    ).fetchall()
+                    conn.close()
+                    for host, dst, dport, dev, u_b, d_b, lts in rows:
+                        h_s = str(host or "").strip().lower()
+                        dst_s = str(dst or "").strip()
+                        dp_i = int(dport or 443)
+                        key = h_s if h_s else f"{dst_s}:{dp_i}"
+                        ent = agg.get(key)
+                        if ent is None:
+                            ent = {
+                                "addr": key,
+                                "host": h_s,
+                                "dst": dst_s,
+                                "dport": dp_i,
+                                "up": 0,
+                                "down": 0,
+                                "total": 0,
+                                "devices": set(),
+                                "last_ts": 0,
+                            }
+                            agg[key] = ent
+                        ent["up"] += int(u_b or 0)
+                        ent["down"] += int(d_b or 0)
+                        ent["total"] += int(u_b or 0) + int(d_b or 0)
+                        if dst_s and not ent["dst"]:
+                            ent["dst"] = dst_s
+                        ent["devices"].add(ip_name.get(str(dev or ""), str(dev or "")))
+                        if int(lts or 0) > ent["last_ts"]:
+                            ent["last_ts"] = int(lts or 0)
+                except Exception:
+                    pass
+            items = sorted(agg.values(), key=lambda x: (-x["total"], -x["last_ts"]))[:300]
+            for it in items:
+                it["devices"] = sorted(d for d in it["devices"] if d)
+            res = {
+                "ok": True,
+                "days": 30,
+                "count": len(agg),
+                "total_bytes": sum(x["total"] for x in agg.values()),
+                "items": items,
+            }
         elif method == "save_ai_config":
             try:
                 pub = AILearner(CONFIG_DIR, DATA_DIR).save_config(payload)
@@ -606,7 +668,7 @@ def main() -> None:
                     "nft delete table inet flowwall_acct >/dev/null 2>&1 || true; "
                     "python3 -c '"
                     "import os,sqlite3\n"
-                    "for p,ts in [(\"/var/lib/flowwall/flowwall.db\",[\"hourly_flow\",\"hourly_unknown\",\"hourly_proxy_ledger\",\"hourly_lan_acct\"]),(\"/etc/local-sec/flow.db\",[\"flow\",\"wan_flow\",\"app_dur\"]),(\"/opt/wantrace/history.db\",[\"targets\",\"history\"])]:\n"
+                    "for p,ts in [(\"/var/lib/flowwall/flowwall.db\",[\"hourly_flow\",\"hourly_unknown\",\"hourly_proxy_ledger\",\"hourly_lan_acct\",\"hourly_https_sites\"]),(\"/etc/local-sec/flow.db\",[\"flow\",\"wan_flow\",\"app_dur\"]),(\"/opt/wantrace/history.db\",[\"targets\",\"history\"])]:\n"
                     " if os.path.exists(p):\n"
                     "  c=sqlite3.connect(p)\n"
                     "  try: c.execute(\"PRAGMA wal_checkpoint(TRUNCATE)\")\n"
@@ -642,7 +704,7 @@ def main() -> None:
             res = {"ok": False, "message": f"Unknown method: {method}"}
 
         # Invalidate zero-Python status_rpc cache on any mutating call so UI sees fresh state immediately
-    if method not in ("status", "live", "list_apps", "get_logs", "security_logs", "nft_preview", "lookup_app_sigs", "get_ai_config"):
+    if method not in ("status", "live", "list_apps", "get_logs", "security_logs", "nft_preview", "lookup_app_sigs", "get_ai_config", "https_sites"):
         try:
             os.remove("/tmp/flowwall/status_rpc.json")
         except OSError:

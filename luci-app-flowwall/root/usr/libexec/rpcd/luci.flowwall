@@ -37,6 +37,7 @@ cat <<'EOF'
   "save_user_rules": {"aliases": {}, "domains": {}},
   "lookup_app_sigs": {"query": "str"},
   "get_ai_config": {},
+  "https_sites": {},
   "save_ai_config": {
     "enabled": false,
     "api_url": "str",
